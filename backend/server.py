@@ -868,6 +868,9 @@ async def admin_pdv_list(entity: str, page: int = 1, page_size: int = 50, _: dic
             int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else config.pdv_cod_filial
         )
     body = await pdv_get(paths[entity], params=params)
+    # Normaliza listas diretas em {data:[]}
+    if isinstance(body, list):
+        return {"data": body, "total_records": len(body), "current_page": 1, "total_pages": 1}
     return body or {"data": [], "current_page": page, "total_pages": 1, "total_records": 0}
 
 
@@ -1017,30 +1020,43 @@ def _build_preco_payload(cod_produto: int, user_preco: dict | None) -> dict:
     codAliquota default = 24 (Não Tributado) — pode ser sobrescrito.
     """
     up = dict(user_preco or {})
+
+    def _num(v, default=0):
+        try:
+            return float(v) if v not in (None, "", False) else float(default)
+        except (TypeError, ValueError):
+            return float(default)
+
+    def _int(v, default=0):
+        try:
+            return int(float(v)) if v not in (None, "", False) else int(default)
+        except (TypeError, ValueError):
+            return int(default)
+
     out = {
-        "codFilial": int(up.get("codFilial") or _filial_default()),
+        "codFilial": _int(up.get("codFilial"), _filial_default()),
         "codProduto": int(cod_produto),
-        "valor": float(up.get("valor") or 0),
-        "valorCusto": float(up.get("valorCusto") or 0),
-        "codAliquota": int(up.get("codAliquota") or 24),  # 24 = Não Tributado (default seguro)
+        "valor": _num(up.get("valor")),
+        "valorCusto": _num(up.get("valorCusto")),
+        "codAliquota": _int(up.get("codAliquota"), 24),  # 24 = Não Tributado (default seguro)
         "codCfop": str(up.get("codCfop") or "5102"),
         "codCsosn": str(up.get("codCsosn") or "102"),
         "codCst": str(up.get("codCst") or ""),
         "cstPisCofins": str(up.get("cstPisCofins") or "01"),
-        "pis": float(up.get("pis") or 0),
-        "cofins": float(up.get("cofins") or 0),
-        "codServico": int(up.get("codServico") or 0),
-        "federalNacional": float(up.get("federalNacional") or 0),
-        "estadual": float(up.get("estadual") or 0),
-        "federalImportado": float(up.get("federalImportado") or 0),
+        "pis": _num(up.get("pis")),
+        "cofins": _num(up.get("cofins")),
+        "codServico": _int(up.get("codServico")),
+        "federalNacional": _num(up.get("federalNacional")),
+        "estadual": _num(up.get("estadual")),
+        "federalImportado": _num(up.get("federalImportado")),
         "pausado": bool(up.get("pausado") or False),
-        "estoqueMinimo": float(up.get("estoqueMinimo") or 0),
-        "estoqueMaximo": float(up.get("estoqueMaximo") or 0),
-        "pRedBCEfet": float(up.get("pRedBCEfet") or 0),
-        "picmsEfet": float(up.get("picmsEfet") or 0),
+        "estoqueMinimo": _num(up.get("estoqueMinimo")),
+        "estoqueMaximo": _num(up.get("estoqueMaximo")),
+        "pRedBCEfet": _num(up.get("pRedBCEfet")),
+        "picmsEfet": _num(up.get("picmsEfet")),
         "codBeneficiario": str(up.get("codBeneficiario") or ""),
         "pausadoEstoque": bool(up.get("pausadoEstoque") or False),
-        "markup": float(up.get("markup") or 0),
+        "markup": _num(up.get("markup")),
         "reformaTributaria": up.get("reformaTributaria") or {
             "cstIbsCbs": "",
             "cstClassificacao": "",
