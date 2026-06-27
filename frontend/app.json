@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "Moriah Mercado",
+    "slug": "moriah-mercado-web",
+    "version": "1.0.0",
+    "platforms": ["web"],
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/images/favicon.png",
+      "name": "Moriah Mercado",
+      "shortName": "Moriah",
+      "description": "Sistema de gestão do Mercado Moriah"
+    },
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
