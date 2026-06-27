@@ -6,6 +6,7 @@ import { AdminShell } from "@/src/admin-shell";
 import { getAdminToken } from "@/src/admin-api";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
 import { formatBRL, API_BASE } from "@/src/api";
+import { CadastrarProdutoModal } from "@/src/cadastrar-produto-modal";
 
 type Step = "upload" | "review" | "decisoes" | "blind" | "compare";
 
@@ -44,6 +45,7 @@ export default function AdminRecebimento() {
   const [conferente, setConferente] = useState("");
   const [relatorio, setRelatorio] = useState<any>(null);
   const [decisoes, setDecisoes] = useState<Record<string, Decisao>>({});
+  const [cadastrarItem, setCadastrarItem] = useState<any | null>(null);
 
   // Itens que precisam de decisão (qty > 1 OR detectado como fardo OR duvida)
   const itensComDecisao = useMemo(() => {
@@ -76,6 +78,16 @@ export default function AdminRecebimento() {
         };
       });
       setDecisoes(initDec);
+      // Auto-save no MongoDB para já permitir cadastrar produtos no PDV durante a revisão
+      try {
+        const saved = await adminFetch(`/admin/recebimento/xml/save`, {
+          method: "POST",
+          body: JSON.stringify({ parsed: j }),
+        });
+        setRecvId(saved.id);
+      } catch (e) {
+        // se falhar, continua só com parsed
+      }
       setStep("review");
     } catch (e: any) {
       setErr(e?.message || "Falha ao processar XML.");
@@ -92,11 +104,14 @@ export default function AdminRecebimento() {
   const onSave = async () => {
     setBusy(true);
     try {
-      const j = await adminFetch(`/admin/recebimento/xml/save`, {
-        method: "POST",
-        body: JSON.stringify({ parsed }),
-      });
-      setRecvId(j.id);
+      // Se ainda não houve recebimento criado, cria agora
+      if (!recvId) {
+        const j = await adminFetch(`/admin/recebimento/xml/save`, {
+          method: "POST",
+          body: JSON.stringify({ parsed }),
+        });
+        setRecvId(j.id);
+      }
       // Se houver itens com decisão pendente, vai para a tela de decisões
       if (itensComDecisao.length > 0) {
         setStep("decisoes");
@@ -303,9 +318,19 @@ export default function AdminRecebimento() {
                     )}
                   </View>
                 </View>
-                <View style={{ alignItems: "flex-end" }}>
+                <View style={{ alignItems: "flex-end", gap: 6 }}>
                   <Text style={styles.itemTotal}>{formatBRL(it.valor_total)}</Text>
                   <Text style={styles.itemUnit}>{formatBRL(it.valor_unit_trib)}/{it.un_trib}</Text>
+                  {!it.pdv_match?.found && recvId ? (
+                    <Pressable
+                      testID={`cadastrar-pdv-${it.n}`}
+                      onPress={() => setCadastrarItem(it)}
+                      style={styles.cadBtn}
+                    >
+                      <Ionicons name="add-circle" size={14} color="#fff" />
+                      <Text style={{ color: "#fff", fontWeight: "700", fontSize: 12 }}>Cadastrar no PDV</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               </View>
             ))}
@@ -596,6 +621,27 @@ export default function AdminRecebimento() {
           </Pressable>
         </View>
       )}
+
+      {/* Modal cadastrar produto no PDV */}
+      {cadastrarItem && recvId ? (
+        <CadastrarProdutoModal
+          open={!!cadastrarItem}
+          onClose={() => setCadastrarItem(null)}
+          recvId={recvId}
+          item={cadastrarItem}
+          onSaved={(codigo) => {
+            // Atualiza o item parsed localmente como "found"
+            setParsed((prev: any) => prev ? {
+              ...prev,
+              itens: prev.itens.map((x: any) => x.n === cadastrarItem.n ? {
+                ...x,
+                pdv_match: { found: true, codigo: String(codigo), descricao: x.descricao, unidade: x.un_com },
+              } : x),
+            } : prev);
+            setCadastrarItem(null);
+          }}
+        />
+      ) : null}
     </AdminShell>
   );
 }
@@ -638,6 +684,7 @@ const styles = StyleSheet.create({
   itemName: { color: colors.textPrimary, fontWeight: "600" },
   itemTotal: { color: colors.textPrimary, fontWeight: "800" },
   itemUnit: { color: colors.textSecondary, fontSize: 11 },
+  cadBtn: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: colors.primary, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radii.pill },
 
   blindRow: { flexDirection: "row", paddingVertical: spacing.sm, borderTopWidth: 1, borderColor: colors.divider, gap: 12, alignItems: "center" },
   qtyInput: { width: 80, backgroundColor: colors.white, borderRadius: radii.md, borderWidth: 2, borderColor: colors.primary, paddingHorizontal: 10, paddingVertical: 10, fontSize: 18, fontWeight: "800", color: colors.primaryDark, textAlign: "center" },

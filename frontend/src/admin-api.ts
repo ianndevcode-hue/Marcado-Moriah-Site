@@ -89,6 +89,29 @@ export const adminApi = {
   async clearCache() {
     return adminRequest<{ cleared: number }>("/admin/cache/clear", { method: "POST" });
   },
+  // ---- Estoque ----
+  async estoqueOp(op: "entrada" | "saida" | "devolucao" | "inventario", payload: any) {
+    return adminRequest<any>(`/admin/estoque/${op}`, { method: "POST", body: JSON.stringify(payload) });
+  },
+  async estoqueSaldo(codProduto: string | number) {
+    return adminRequest<any>(`/admin/estoque/saldo/${codProduto}`);
+  },
+  // ---- Recebimento NF-e ----
+  async recvList() {
+    return adminRequest<{ data: any[] }>(`/admin/recebimento`);
+  },
+  async recvGet(id: string) {
+    return adminRequest<any>(`/admin/recebimento/${id}`);
+  },
+  async recvDecisoes(id: string, decisoes: any[]) {
+    return adminRequest<any>(`/admin/recebimento/${id}/decisoes`, { method: "POST", body: JSON.stringify({ decisoes }) });
+  },
+  async recvCadastrarProduto(id: string, body: any) {
+    return adminRequest<any>(`/admin/recebimento/${id}/cadastrar-produto`, { method: "POST", body: JSON.stringify(body) });
+  },
+  async recvConferir(id: string, conferido: any[], conferente: string) {
+    return adminRequest<any>(`/admin/recebimento/${id}/conferir`, { method: "POST", body: JSON.stringify({ conferido, conferente }) });
+  },
 };
 
 export const publicApi = {

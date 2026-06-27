@@ -30,6 +30,7 @@ const NAV: Array<{ key: NavKey; label: string; icon: any; path: string }> = [
   { key: "cotacoes", label: "Cotações", icon: "calculator-outline", path: "/admin/cotacoes" },
   { key: "fornecedores", label: "Fornecedores", icon: "business-outline", path: "/admin/fornecedores" },
   { key: "clientes", label: "Clientes", icon: "people-outline", path: "/admin/clientes" },
+  { key: "impressoras", label: "Impressoras / KDS", icon: "print-outline", path: "/admin/impressoras" } as any,
   { key: "filiais", label: "Filiais", icon: "storefront-outline", path: "/admin/filiais" },
   { key: "leads", label: "Leads do Site", icon: "mail-outline", path: "/admin/leads" },
   { key: "settings", label: "Configurações", icon: "settings-outline", path: "/admin/settings" },

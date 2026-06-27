@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import jwt
+import httpx
 from fastapi import FastAPI, APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -879,6 +880,7 @@ async def admin_pdv_get(entity: str, cod: str, _: dict = Depends(require_admin))
         "fornecedores": PdvRoutes.fornecedor_id,
         "tabela_preco": PdvRoutes.tabela_preco_id,
         "estoque": PdvRoutes.estoque_id,
+        "impressoras": PdvRoutes.impressora_id,
     }
     if entity not in route_map:
         raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
@@ -888,54 +890,160 @@ async def admin_pdv_get(entity: str, cod: str, _: dict = Depends(require_admin))
     return body
 
 
-@admin.post("/pdv/{entity}")
-async def admin_pdv_create(entity: str, payload: dict, _: dict = Depends(require_admin)):
-    paths = {
+def _pdv_save_routes() -> dict[str, str]:
+    return {
         "produtos": PdvRoutes.produtos,
         "grupos": PdvRoutes.grupos,
         "classes": PdvRoutes.classes,
         "clientes": PdvRoutes.cliente,
         "fornecedores": PdvRoutes.fornecedor,
         "tabela_preco": PdvRoutes.tabela_preco,
+        "impressoras": PdvRoutes.impressora,
     }
-    if entity not in paths:
-        raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
-    res = await pdv_post(paths[entity], payload)
-    _cache.clear()
-    return res or {"ok": True}
 
 
-@admin.put("/pdv/{entity}/{cod}")
-async def admin_pdv_update(entity: str, cod: str, payload: dict, _: dict = Depends(require_admin)):
-    route_map = {
+def _pdv_id_routes():
+    return {
         "produtos": PdvRoutes.produto_id,
         "grupos": PdvRoutes.grupo_id,
         "classes": PdvRoutes.classe_id,
         "clientes": PdvRoutes.cliente_id,
         "fornecedores": PdvRoutes.fornecedor_id,
         "tabela_preco": PdvRoutes.tabela_preco_id,
+        "impressoras": PdvRoutes.impressora_id,
     }
+
+
+@admin.post("/pdv/{entity}")
+async def admin_pdv_create(entity: str, payload: dict, _: dict = Depends(require_admin)):
+    paths = _pdv_save_routes()
+    if entity not in paths:
+        raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
+    # Permite enviar tabela de preço junto ao produto (payload._preco)
+    preco_payload = None
+    if entity == "produtos" and isinstance(payload, dict) and payload.get("_preco"):
+        preco_payload = payload.pop("_preco")
+    try:
+        res = await pdv_post(paths[entity], payload)
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
+    # cria preço se solicitado
+    if preco_payload and isinstance(res, dict):
+        cod = res.get("codigo") or res.get("Codigo") or res.get("id")
+        if cod:
+            preco_payload["codProduto"] = int(cod)
+            if not preco_payload.get("codFilial") and config.pdv_cod_filial:
+                preco_payload["codFilial"] = int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else config.pdv_cod_filial
+            try:
+                await pdv_post(PdvRoutes.tabela_preco, preco_payload)
+            except Exception as e:
+                logger.warning("[admin] criar tabela preço: %s", e)
+    _cache.clear()
+    return res or {"ok": True}
+
+
+@admin.put("/pdv/{entity}/{cod}")
+async def admin_pdv_update(entity: str, cod: str, payload: dict, _: dict = Depends(require_admin)):
+    route_map = _pdv_id_routes()
     if entity not in route_map:
         raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
-    res = await pdv_put(route_map[entity](cod), payload)
+    preco_payload = None
+    if entity == "produtos" and isinstance(payload, dict) and payload.get("_preco"):
+        preco_payload = payload.pop("_preco")
+    try:
+        res = await pdv_put(route_map[entity](cod), payload)
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
+    # atualiza/cria preço se solicitado
+    if preco_payload:
+        preco_payload["codProduto"] = int(cod) if str(cod).isdigit() else cod
+        if not preco_payload.get("codFilial") and config.pdv_cod_filial:
+            preco_payload["codFilial"] = int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else config.pdv_cod_filial
+        try:
+            await pdv_put(PdvRoutes.tabela_preco_id(cod), preco_payload)
+        except Exception:
+            try:
+                await pdv_post(PdvRoutes.tabela_preco, preco_payload)
+            except Exception as e:
+                logger.warning("[admin] update tabela preço: %s", e)
     _cache.clear()
     return res or {"ok": True}
 
 
 @admin.delete("/pdv/{entity}/{cod}")
 async def admin_pdv_delete(entity: str, cod: str, _: dict = Depends(require_admin)):
-    route_map = {
-        "produtos": PdvRoutes.produto_id,
-        "grupos": PdvRoutes.grupo_id,
-        "classes": PdvRoutes.classe_id,
-        "clientes": PdvRoutes.cliente_id,
-        "fornecedores": PdvRoutes.fornecedor_id,
-    }
+    route_map = _pdv_id_routes()
     if entity not in route_map:
         raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
-    await pdv_delete(route_map[entity](cod))
+    try:
+        await pdv_delete(route_map[entity](cod))
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
     _cache.clear()
     return {"ok": True}
+
+
+# ===================================================================
+# Estoque — Movimentações (gravadas no PDV LEGAL)
+# ===================================================================
+def _filial_default() -> int:
+    return int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else 0
+
+
+@admin.post("/estoque/{op}")
+async def admin_estoque_op(op: str, payload: dict, _: dict = Depends(require_admin)):
+    """
+    op: entrada | saida | devolucao | inventario
+    payload (entrada/saida/devolucao): {
+      codFilial?, dataLancamento?, obsHistorico?, codClassificacao?,
+      codFornecedor?, desconto?, acrescimo?,
+      itens: [ { codProduto, quantidade, valorUnitario } ]
+    }
+    payload (inventario): { codFilial?, obsHistorico?, itens:[{codProduto, quantidadeContada}] }
+    """
+    if op not in ("entrada", "saida", "devolucao", "inventario"):
+        raise HTTPException(status_code=404, detail="Operação inválida")
+    if not config.pdv_configured:
+        raise HTTPException(status_code=400, detail="PDV LEGAL não configurado")
+    payload = dict(payload or {})
+    payload.setdefault("codFilial", _filial_default())
+    if op != "inventario":
+        payload.setdefault("dataLancamento", now_dt_pdv())
+        # Classificações padrão por operação (PDV LEGAL aceita lista específica de códigos)
+        default_class = {"entrada": 1, "saida": 5, "devolucao": 13}.get(op, 0)
+        payload.setdefault("codClassificacao", default_class)
+        payload.setdefault("desconto", 0)
+        payload.setdefault("acrescimo", 0)
+    payload.setdefault("obsHistorico", "")
+    payload.setdefault("itens", [])
+    route = {
+        "entrada": PdvRoutes.estoque_entrada,
+        "saida": PdvRoutes.estoque_saida,
+        "devolucao": PdvRoutes.estoque_devolucao,
+        "inventario": PdvRoutes.estoque_inventario,
+    }[op]
+    try:
+        res = await pdv_post(route, payload)
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
+    # log local opcional
+    await db.estoque_movs.insert_one({
+        "id": str(uuid.uuid4()),
+        "op": op,
+        "payload": payload,
+        "result": res,
+        "created_at": now_iso(),
+    })
+    return res or {"ok": True}
+
+
+@admin.get("/estoque/saldo/{cod_produto}")
+async def admin_estoque_saldo(cod_produto: str, _: dict = Depends(require_admin)):
+    try:
+        body = await pdv_get(PdvRoutes.estoque_saldo(cod_produto))
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
+    return body or {"data": []}
 
 
 @admin.get("/auxiliares/cfop")
@@ -1131,6 +1239,90 @@ async def admin_recv_decisoes(recv_id: str, body: dict, _: dict = Depends(requir
         {"$set": {"itens": itens_atualizados, "status": "decisoes_aplicadas"}},
     )
     return {"ok": True, "itens": itens_atualizados, "total": len(itens_atualizados)}
+
+
+@admin.post("/recebimento/{recv_id}/cadastrar-produto")
+async def admin_recv_cadastrar_produto(recv_id: str, body: dict, _: dict = Depends(require_admin)):
+    """Cria um produto no PDV LEGAL a partir de um item do XML NF-e e atualiza pdv_match no recebimento.
+    body: {
+      ean: str (chave do item),
+      payload: ProdutoSaveDto-like (descricaoCupom, descricaoDetalhada, codGrupo, unidade, codigoEAN, codigoNCM, codigoCest, codigoFornecedor, codigoImpressora, fracionado, balanca, baixaEstoque, eServico, status, origem, tipoBaixaEstoque, ...),
+      preco: TabelaPrecoSaveDto-like opcional (valor, valorCusto, codCfop, codCsosn, codCst, cstPisCofins, pis, cofins, ...),
+      decisao: "individual"|"conjunto",
+      unidades_por_fardo?: int,
+      vende_em?: "unidade"|"fardo",
+      estoca_em?: "unidade"|"fardo",
+    }
+    """
+    if not config.pdv_configured:
+        raise HTTPException(status_code=400, detail="PDV LEGAL não configurado")
+    recv = await db.recebimentos.find_one({"id": recv_id}, {"_id": 0})
+    if not recv:
+        raise HTTPException(status_code=404, detail="Recebimento não encontrado")
+    ean_key = str(body.get("ean") or "").strip()
+    payload = dict(body.get("payload") or {})
+    preco = body.get("preco") or {}
+    decisao = (body.get("decisao") or "").lower()
+    upf = int(body.get("unidades_por_fardo") or 1) or 1
+    vende_em = (body.get("vende_em") or "unidade").lower()
+    estoca_em = (body.get("estoca_em") or "unidade").lower()
+    # Defaults sane para PDV
+    payload.setdefault("status", True)
+    payload.setdefault("eServico", False)
+    payload.setdefault("baixaEstoque", True)
+    payload.setdefault("permiteDesconto", True)
+    payload.setdefault("mostraPrecoVenda", True)
+    payload.setdefault("origem", "0")
+    payload.setdefault("fatorUnidade", 1.0)
+    # tipoBaixaEstoque: 0 = unidade simples, 1 = fardo com unidades; usa decisao
+    if decisao == "conjunto" and upf > 1:
+        payload["tipoBaixaEstoque"] = 1
+        payload["fatorUnidade"] = float(upf)
+    else:
+        payload.setdefault("tipoBaixaEstoque", 0)
+    try:
+        res = await pdv_post(PdvRoutes.produtos, payload)
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
+    cod_novo = None
+    if isinstance(res, dict):
+        cod_novo = res.get("codigo") or res.get("Codigo") or res.get("id")
+    # tabela de preço, se enviada
+    if cod_novo and preco:
+        try:
+            preco_payload = dict(preco)
+            preco_payload["codProduto"] = int(cod_novo)
+            if not preco_payload.get("codFilial") and config.pdv_cod_filial:
+                preco_payload["codFilial"] = _filial_default()
+            await pdv_post(PdvRoutes.tabela_preco, preco_payload)
+        except Exception as e:
+            logger.warning("[recv] preco: %s", e)
+    # Atualiza o item no recebimento
+    itens_atualizados = []
+    for it in recv.get("itens", []):
+        key = str(it.get("ean_com") or it.get("ean_trib") or "")
+        if key and key == ean_key and cod_novo:
+            it["pdv_match"] = {
+                "found": True,
+                "codigo": str(cod_novo),
+                "descricao": payload.get("descricaoCupom") or payload.get("descricaoDetalhada"),
+                "unidade": payload.get("unidade"),
+            }
+            it["decisao_embalagem"] = decisao or "individual"
+            it["unidades_por_fardo"] = upf if decisao == "conjunto" else 1
+            it["vende_em"] = vende_em
+            it["estoca_em"] = estoca_em
+            it["cadastrado_pdv_at"] = now_iso()
+            if decisao == "conjunto" and upf > 1:
+                it["qtd_unidades_total"] = float(it.get("qtd_com") or 0) * upf
+            elif decisao == "individual":
+                it["qtd_unidades_total"] = float(it.get("qtd_com") or 0)
+        itens_atualizados.append(it)
+    await db.recebimentos.update_one(
+        {"id": recv_id}, {"$set": {"itens": itens_atualizados}}
+    )
+    _cache.clear()
+    return {"ok": True, "codigo": cod_novo, "result": res}
 
 
 @admin.post("/recebimento/{recv_id}/conferir")

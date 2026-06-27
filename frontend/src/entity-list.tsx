@@ -1,9 +1,11 @@
 // Componente genérico para listar entidades do PDV LEGAL com colunas configuráveis
 import React, { useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions, Alert } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
 import { adminApi } from "@/src/admin-api";
+import { EntityForm } from "@/src/entity-form";
+import { ENTITY_SCHEMAS } from "@/src/entity-schemas";
 
 export type Column<T = any> = {
   key: string;
@@ -17,9 +19,11 @@ type EntityListProps = {
   columns: Column[];
   searchKeys?: string[];
   emptyMessage?: string;
+  /** Quando false, esconde botão "+ Novo" e edição inline (default true se schema existe) */
+  enableCrud?: boolean;
 };
 
-export function EntityList({ entity, columns, searchKeys = [], emptyMessage }: EntityListProps) {
+export function EntityList({ entity, columns, searchKeys = [], emptyMessage, enableCrud }: EntityListProps) {
   const { width } = useWindowDimensions();
   const isDesktop = width >= 768;
   const [data, setData] = useState<any[]>([]);
@@ -28,6 +32,11 @@ export function EntityList({ entity, columns, searchKeys = [], emptyMessage }: E
   const [err, setErr] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
+  const [formOpen, setFormOpen] = useState(false);
+  const [editCode, setEditCode] = useState<string | number | null>(null);
+
+  const schema = ENTITY_SCHEMAS[entity];
+  const crudOn = enableCrud !== false && !!schema;
 
   const load = async (pg: number = 1) => {
     setLoading(true);
@@ -60,6 +69,20 @@ export function EntityList({ entity, columns, searchKeys = [], emptyMessage }: E
       )
     : data;
 
+  const openNew = () => { setEditCode(null); setFormOpen(true); };
+  const openEdit = (row: any) => { setEditCode(row.codigo ?? row.id); setFormOpen(true); };
+  const doDelete = async (row: any) => {
+    const code = row.codigo ?? row.id;
+    const conf = typeof window !== "undefined" ? window.confirm(`Remover "${row.nome || row.descricaoCupom || code}"? Ação será refletida no PDV LEGAL.`) : true;
+    if (!conf) return;
+    try {
+      await adminApi.remove(entity, String(code));
+      await load(page);
+    } catch (e: any) {
+      if (typeof window !== "undefined") window.alert(e?.message || "Falha ao remover");
+    }
+  };
+
   return (
     <View>
       <View style={styles.toolbar}>
@@ -78,6 +101,12 @@ export function EntityList({ entity, columns, searchKeys = [], emptyMessage }: E
           <Ionicons name="reload" size={16} color={colors.primary} />
           <Text style={styles.toolBtnText}>Atualizar</Text>
         </Pressable>
+        {crudOn && (
+          <Pressable testID="entity-new" onPress={openNew} style={[styles.toolBtn, styles.toolBtnPrimary]}>
+            <Ionicons name="add" size={18} color="#fff" />
+            <Text style={[styles.toolBtnText, { color: "#fff" }]}>Novo</Text>
+          </Pressable>
+        )}
       </View>
 
       {err ? (
@@ -96,6 +125,7 @@ export function EntityList({ entity, columns, searchKeys = [], emptyMessage }: E
                 {c.label}
               </Text>
             ))}
+            {crudOn && <Text style={[styles.cellHeader, { width: 120, flex: undefined, textAlign: "right" }]}>Ações</Text>}
           </View>
         )}
 
@@ -132,6 +162,16 @@ export function EntityList({ entity, columns, searchKeys = [], emptyMessage }: E
                     )}
                   </View>
                 ))}
+                {crudOn && (
+                  <View style={{ width: 120, flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+                    <Pressable testID={`row-edit-${row.codigo || row.id}`} onPress={() => openEdit(row)} style={styles.rowBtn}>
+                      <Ionicons name="create-outline" size={16} color={colors.primary} />
+                    </Pressable>
+                    <Pressable testID={`row-delete-${row.codigo || row.id}`} onPress={() => doDelete(row)} style={[styles.rowBtn, { borderColor: "#FCA5A5" }]}>
+                      <Ionicons name="trash-outline" size={16} color={colors.savings} />
+                    </Pressable>
+                  </View>
+                )}
               </View>
             ))
           )}
@@ -165,6 +205,16 @@ export function EntityList({ entity, columns, searchKeys = [], emptyMessage }: E
           ) : null}
         </View>
       </View>
+
+      {crudOn && schema ? (
+        <EntityForm
+          open={formOpen}
+          onClose={() => setFormOpen(false)}
+          schema={schema}
+          recordCode={editCode}
+          onSaved={() => { load(page); }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -174,7 +224,9 @@ const styles = StyleSheet.create({
   searchBox: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.white, borderRadius: radii.pill, paddingHorizontal: spacing.md, height: 40, borderWidth: 1, borderColor: colors.divider },
   searchInput: { flex: 1, fontSize: fontSize.body, color: colors.textPrimary, outlineWidth: 0 } as any,
   toolBtn: { flexDirection: "row", gap: 6, alignItems: "center", paddingHorizontal: 14, paddingVertical: 8, borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.primary },
+  toolBtnPrimary: { backgroundColor: colors.primary, borderColor: colors.primary },
   toolBtnText: { color: colors.primary, fontWeight: "700" },
+  rowBtn: { width: 30, height: 30, borderRadius: 15, borderWidth: 1, borderColor: colors.divider, alignItems: "center", justifyContent: "center", backgroundColor: colors.white },
   notice: { flexDirection: "row", gap: 8, alignItems: "center", padding: spacing.md, borderRadius: radii.md, marginBottom: spacing.md },
   card: { backgroundColor: colors.white, borderRadius: radii.md, overflow: "hidden", ...shadow.card },
   row: { flexDirection: "row", paddingHorizontal: spacing.md, paddingVertical: spacing.md, borderBottomWidth: 1, borderColor: colors.divider, alignItems: "center", gap: 12 },

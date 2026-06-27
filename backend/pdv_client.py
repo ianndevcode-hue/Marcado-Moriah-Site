@@ -120,6 +120,7 @@ class PdvRoutes:
     forma_pagamento = "/v1/formapagamentopdv"
     ponto_venda = "/v1/pontovenda"
     impressora = "/v1/impressora"
+    impressora_id = staticmethod(lambda cod: f"/v1/impressora/{cod}")
     promocoes = "/v1/promocoes"
     xml_nota = "/v1/xmlnota"
 
