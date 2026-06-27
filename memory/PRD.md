@@ -1,60 +1,61 @@
 # Moriah Mercado - PRD
 
-## Original Problem Statement
-Continue o Site Moriah Mercado.
+## Original Problem Statement (Atualizado)
+Continue o Site Moriah Mercado. Sistema full-stack FastAPI + MongoDB + integração PDV LEGAL.
 
-CONTEXTO: Site full-stack FastAPI + MongoDB + integração PDV LEGAL API.
-
-JÁ ESTÁ PRONTO E TESTADO (não precisa criar nada novo):
-- Login cliente por CPF (/login)
-- Cadastro cliente (/register)
-- Site institucional (/site)
-- Painel admin completo (/admin)
-- Sistema de cotação multi-fornecedor (/admin/cotacoes, /cotacao/[token])
-- Conferência cega NF-e individual/conjunto (/admin/recebimento, /conferencia)
-
-TAREFA: Apenas DEPLOYAR a versão WEB para gerar URL pública estável
-do site institucional, painel admin, cotação pública e conferência.
+### Última iteração (27 Jan 2026)
+**Pedido**: API de via dupla (salvar e gravar) para que cadastros no painel ADM (produtos, clientes, fornecedores, grupos, classes, estoque) sejam automaticamente refletidos no PDV LEGAL. Cadastro/edição de produtos com TODOS os campos (imagens, mockup impressoras, tributários). Estoque com ajustes gravados no PDV. Na revisão de NF-e, permitir cadastrar produtos no PDV diretamente, com decisão de lote/individual e estocavel/venda.
 
 ## Stack
-- Frontend: Expo Router 6 + React Native Web (yarn start → expo start --web --port 3000)
-- Backend: FastAPI + Motor (MongoDB async) on port 8001 (uvicorn via supervisor)
+- Frontend: Expo Router 6 + React Native Web
+- Backend: FastAPI + Motor (MongoDB async)
 - Database: MongoDB local
 - Integração: PDV LEGAL API v1 (https://api.pdvlegal.com.br)
 
-## Public URL
-https://moriah-cotacao-1.preview.emergentagent.com
+## URLs
+- Preview: https://moriah-cotacao-1.preview.emergentagent.com
+- Produção: https://moriah-cotacao-1.emergent.host
 
-## Routes (Frontend)
-| Route | Description |
-|-------|-------------|
-| `/` | Redirects to /site |
-| `/site` | Site institucional do Clube Moriah |
-| `/admin/login` | Login do painel administrativo |
-| `/admin/dashboard` | Dashboard com dados do PDV LEGAL |
-| `/admin/produtos` | Gestão de produtos |
-| `/admin/cotacoes` | Sistema de cotação multi-fornecedor |
-| `/admin/recebimento` | Conferência cega de NF-e |
-| `/cotacao/{token}` | Página pública para fornecedor responder cotação |
-| `/conferencia` | App de conferência para funcionários |
+## Endpoints Backend (PDV via dupla)
 
-## Deploy Setup (Web, 27 Jan 2026)
-- Imported moriah-web-export.zip (Expo Router web app + FastAPI backend)
-- Configured /app/backend/.env with real PDV LEGAL credentials, JWT, admin email/password
-- Configured /app/frontend/.env with REACT_APP_BACKEND_URL + EXPO_PUBLIC_BACKEND_URL
-- Slimmed backend requirements.txt (removed unused litellm/emergentintegrations causing conflicts)
-- Updated package.json: `expo start --web --port 3000` to bind Expo dev server to port 3000 (supervisor)
-- Installed missing deps: react-native-worklets@0.5.1, expo-splash-screen@~31.0.13
-- Resolved @react-navigation/native version mismatch (root 7.1.8 → 7.3.4) that caused
-  "Couldn't find a LinkingContext context" runtime error on web
+### CRUD genérico
+- `GET/POST/PUT/DELETE /api/admin/pdv/{entity}` onde entity ∈ {produtos, clientes, fornecedores, grupos, classes, impressoras, tabela_preco}
+- POST/PUT em `produtos` aceita campo opcional `_preco` (TabelaPrecoSaveDto) que cria/atualiza tabela de preço da filial no mesmo fluxo
+- Encaminha direto para `/v1/{entidade}` do PDV LEGAL
 
-## Verified Endpoints
-- `GET /api/health` → `{"status":"ok","pdv_configured":true,...}` ✅
-- `POST /api/admin/login` (admin@moriahmercado.com / Moriah@2026) → JWT token ✅
-- Frontend `/site`, `/admin/login`, `/conferencia`, `/cotacao/{token}` all render ✅
+### Estoque
+- `POST /api/admin/estoque/{op}` onde op ∈ {entrada, saida, devolucao, inventario}
+- Payload: `{codFilial?, dataLancamento?, obsHistorico?, codClassificacao?, codFornecedor?, desconto?, acrescimo?, itens[{codProduto, quantidade, valorUnitario}]}`
+- Defaults: codClassificacao entrada=1 (compra), saida=5 (perda), devolucao=13 (ajuste)
+- `GET /api/admin/estoque/saldo/{cod}` → consulta saldo
 
-## Backlog (P1/P2)
-- P1: Add admin password hashing (currently plain comparison via env)
-- P1: Restrict ALLOWED_ORIGINS in production (currently *)
-- P2: Add backend health check for MongoDB connectivity
-- P2: Add `expo export --platform web` static build serving via nginx for production
+### Recebimento NF-e (auto-cadastro)
+- `POST /api/admin/recebimento/xml/parse` → parser NF-e + match por EAN
+- `POST /api/admin/recebimento/xml/save` → persiste no Mongo (também auto-saved após parse)
+- `POST /api/admin/recebimento/{id}/cadastrar-produto` → cria produto no PDV LEGAL a partir do item, com decisão lote/individual + estocavel/venda + tabela de preço opcional, e atualiza pdv_match
+
+## Frontend (telas com CRUD completo)
+- `/admin/produtos` → lista + form completo (ProdutoSaveDto + TabelaPrecoSaveDto): descrição cupom/detalhada, EAN, NCM, CEST, unidade, fator unidade, fornecedor, impressora (mockup KDS), tributos (CFOP/CSOSN/CST/PIS/COFINS), origem, imagem (upload base64), opções (fracionado, balança, baixa estoque, etc.)
+- `/admin/clientes`, `/admin/fornecedores` → form completo ClienteSaveDto / FornecedorSaveDto (endereço, contato, conta assinada, IBGE)
+- `/admin/grupos`, `/admin/classes` → form com cor/imagem
+- `/admin/impressoras` (NOVA) → CRUD impressoras / KDS
+- `/admin/estoque` → 4 cards (Entrada/Saída/Devolução/Inventário) + modal com classificação picker + Itens dinâmicos + Saldo lookup
+- `/admin/recebimento` → revisão XML com botão "**Cadastrar no PDV**" por item não encontrado: modal completo com decisão individual/conjunto, unidades por fardo, estocável/venda, descrição cupom/detalhada, EAN, grupo (pills), fornecedor (pills), impressora (pills), unidade, NCM, CEST, origem, preço/custo/markup, CFOP, CSOSN, CST, PIS/COFINS
+
+## Verificado (27 Jan 2026)
+- ✅ POST `/api/admin/pdv/grupos` cria grupo no PDV (testado: cod=447059)
+- ✅ DELETE `/api/admin/pdv/grupos/{cod}` remove
+- ✅ POST `/api/admin/pdv/produtos` com `_preco` cria produto + tabela de preço (testado: cod=10244927)
+- ✅ POST `/api/admin/estoque/entrada` aceita (precisa codFornecedor>0)
+- ✅ GET `/api/admin/estoque/saldo/{cod}` retorna saldo por filial
+- ⚠️ PDV LEGAL retorna 500 em `/v1/estoque/saida|devolucao|inventario` para alguns produtos — **bug do servidor PDV LEGAL**, nosso backend repassa o erro corretamente
+- ✅ Testing agent: 20/23 cenários OK (3 skipped são bug upstream PDV)
+
+## Backlog
+- P1: Hash bcrypt para admin password (hoje plain via env)
+- P1: Restringir ALLOWED_ORIGINS em prod
+- P2: Adicionar Pydantic models para validar payloads de estoque
+- P2: Modularizar server.py (1590 linhas) em admin_pdv.py, admin_estoque.py, admin_recebimento.py
+- P2: Cap em pdv_get_all (max_pages=50)
+- P2: Tratar 500 do PDV com mensagem amigável "PDV LEGAL indisponível" em vez de repassar texto interno
+- P3: Investigar com suporte PDV LEGAL os 500 em estoque/saida/devolucao/inventario

@@ -5,7 +5,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
 import { adminApi } from "@/src/admin-api";
 
-export type FieldType = "text" | "textarea" | "number" | "int" | "money" | "bool" | "select" | "image" | "color";
+export type FieldType = "text" | "textarea" | "number" | "int" | "money" | "bool" | "select" | "entity-select" | "image" | "color";
 
 export type Field = {
   key: string;             // dot path e.g. "_preco.valor" ou "descricaoCupom"
@@ -14,6 +14,14 @@ export type Field = {
   placeholder?: string;
   required?: boolean;
   options?: Array<{ value: any; label: string }>; // para select
+  /** Para entity-select: busca opções dinâmicas no PDV LEGAL */
+  entityRef?: {
+    entity: string;          // ex: "grupos", "fornecedores", "impressoras"
+    valueKey?: string;       // chave do valor (default: "codigo")
+    labelKey?: string;       // chave do label (default: "nome")
+    fallbackLabelKey?: string; // ex: "razaoSocial" se nome vazio
+    pageSize?: number;
+  };
   width?: number;          // em %
   group?: string;          // título do grupo (seção)
   helper?: string;
@@ -175,6 +183,105 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
   );
 }
 
+function EntitySelect({ field, value, onChange }: { field: Field; value: any; onChange: (v: any) => void }) {
+  const ref = field.entityRef!;
+  const valueKey = ref.valueKey || "codigo";
+  const labelKey = ref.labelKey || "nome";
+  const pageSize = ref.pageSize || 200;
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [search, setSearch] = useState("");
+
+  const labelOf = (item: any) => {
+    if (!item) return "";
+    return String(item[labelKey] ?? (ref.fallbackLabelKey ? item[ref.fallbackLabelKey] : "") ?? "");
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    adminApi
+      .list(ref.entity, 1, pageSize)
+      .then((r) => {
+        if (cancelled) return;
+        const data = r?.data || (Array.isArray(r) ? r : []);
+        setItems(data);
+      })
+      .catch(() => { if (!cancelled) setItems([]); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [ref.entity, pageSize]);
+
+  const selected = items.find((i) => String(i[valueKey]) === String(value));
+  const filtered = search
+    ? items.filter((i) => labelOf(i).toLowerCase().includes(search.toLowerCase()) || String(i[valueKey]).includes(search))
+    : items;
+
+  return (
+    <View>
+      <Pressable
+        testID={`entity-select-${field.key}`}
+        onPress={() => setOpen((o) => !o)}
+        style={[styles.input, { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 12 }]}
+      >
+        <Text style={{ color: selected ? colors.textPrimary : colors.textHint, fontSize: fontSize.body, flex: 1 }} numberOfLines={1}>
+          {selected ? `${labelOf(selected)} (cód ${selected[valueKey]})` : (loading ? "Carregando..." : `Selecione um ${field.label.toLowerCase()}`)}
+        </Text>
+        <Ionicons name={open ? "chevron-up" : "chevron-down"} size={16} color={colors.textSecondary} />
+      </Pressable>
+      {open ? (
+        <View style={styles.dropdown}>
+          <View style={[styles.dropSearchRow]}>
+            <Ionicons name="search" size={14} color={colors.textHint} />
+            <TextInput
+              testID={`entity-select-search-${field.key}`}
+              value={search}
+              onChangeText={setSearch}
+              placeholder="Buscar..."
+              placeholderTextColor={colors.textHint}
+              style={[styles.input, { flex: 1, paddingVertical: 6, borderWidth: 0, backgroundColor: "transparent" }]}
+            />
+            {value ? (
+              <Pressable
+                testID={`entity-select-clear-${field.key}`}
+                onPress={() => { onChange(0); setOpen(false); }}
+                style={{ paddingHorizontal: 8 }}
+              >
+                <Text style={{ color: colors.savings, fontSize: 12, fontWeight: "700" }}>Limpar</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          <ScrollView style={{ maxHeight: 240 }} nestedScrollEnabled>
+            {loading ? (
+              <View style={{ padding: 14, alignItems: "center" }}><ActivityIndicator color={colors.primary} /></View>
+            ) : filtered.length === 0 ? (
+              <Text style={{ padding: 14, color: colors.textHint }}>Nenhum {field.label.toLowerCase()} encontrado.</Text>
+            ) : (
+              filtered.map((it) => {
+                const active = String(it[valueKey]) === String(value);
+                return (
+                  <Pressable
+                    key={String(it[valueKey])}
+                    testID={`entity-select-opt-${field.key}-${it[valueKey]}`}
+                    onPress={() => { onChange(it[valueKey]); setOpen(false); setSearch(""); }}
+                    style={[styles.dropOpt, active && { backgroundColor: colors.primaryLight }]}
+                  >
+                    <Text style={{ color: active ? colors.primaryDark : colors.textPrimary, fontWeight: active ? "700" : "500" }}>
+                      {labelOf(it)}
+                    </Text>
+                    <Text style={{ color: colors.textHint, fontSize: 11 }}>cód {it[valueKey]}</Text>
+                  </Pressable>
+                );
+              })
+            )}
+          </ScrollView>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function FieldInput({ field, value, onChange }: { field: Field; value: any; onChange: (v: any) => void }) {
   const w = field.width ? `${field.width}%` : (field.type === "textarea" || field.type === "image" ? "100%" : "48%");
   if (field.type === "bool") {
@@ -213,6 +320,15 @@ function FieldInput({ field, value, onChange }: { field: Field; value: any; onCh
             );
           })}
         </View>
+        {field.helper ? <Text style={styles.helper}>{field.helper}</Text> : null}
+      </View>
+    );
+  }
+  if (field.type === "entity-select") {
+    return (
+      <View style={[styles.fieldWrap, { width: w as any }]}>
+        <Text style={styles.label}>{field.label}{field.required ? " *" : ""}</Text>
+        <EntitySelect field={field} value={value} onChange={onChange} />
         {field.helper ? <Text style={styles.helper}>{field.helper}</Text> : null}
       </View>
     );
@@ -352,6 +468,9 @@ const styles = StyleSheet.create({
   selectRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   selectChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.divider, backgroundColor: colors.white },
   selectChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  dropdown: { marginTop: 4, backgroundColor: colors.white, borderRadius: radii.md, borderWidth: 1, borderColor: colors.divider, overflow: "hidden", ...shadow.card },
+  dropSearchRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 10, gap: 6, borderBottomWidth: 1, borderColor: colors.divider },
+  dropOpt: { paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, borderColor: colors.divider, flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   uploadBox: { borderWidth: 2, borderColor: colors.divider, borderStyle: "dashed", borderRadius: radii.md, padding: spacing.lg, alignItems: "center", justifyContent: "center", minHeight: 140, backgroundColor: colors.bg },
   notice: { flexDirection: "row", gap: 8, alignItems: "center", padding: spacing.md, borderRadius: radii.md, borderWidth: 1 },
   foot: { flexDirection: "row", gap: spacing.md, justifyContent: "flex-end", padding: spacing.lg, borderTopWidth: 1, borderColor: colors.divider, backgroundColor: colors.bg },
