@@ -79,7 +79,12 @@ export const PRODUTO_SCHEMA: EntitySchema = {
     { group: "Preço e Tributos (filial atual)", key: "_preco.cstPisCofins", label: "CST PIS/COFINS", type: "text", placeholder: "01" },
     { group: "Preço e Tributos (filial atual)", key: "_preco.pis", label: "PIS (%)", type: "number" },
     { group: "Preço e Tributos (filial atual)", key: "_preco.cofins", label: "COFINS (%)", type: "number" },
-    { group: "Preço e Tributos (filial atual)", key: "_preco.codAliquota", label: "Cód. Alíquota ICMS", type: "int" },
+    {
+      group: "Preço e Tributos (filial atual)", key: "_preco.codAliquota", label: "Alíquota ICMS",
+      type: "entity-select",
+      entityRef: { entity: "aliquotas", valueKey: "codigo", labelKey: "nome", pageSize: 500 },
+      helper: "Default: 24 - Não Tributado (recomendado para mercado/básico)",
+    },
     { group: "Preço e Tributos (filial atual)", key: "_preco.pausado", label: "Preço pausado", type: "bool" },
     { group: "Preço e Tributos (filial atual)", key: "_preco.pausadoEstoque", label: "Estoque pausado", type: "bool" },
     // ---- PDV / Opções ----

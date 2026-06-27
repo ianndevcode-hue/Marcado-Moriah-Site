@@ -853,6 +853,7 @@ async def admin_pdv_list(entity: str, page: int = 1, page_size: int = 50, _: dic
         "impressoras": PdvRoutes.impressora,
         "tabela_preco": PdvRoutes.tabela_preco,
         "estoque": PdvRoutes.estoque,
+        "aliquotas": "/v1/impostos/icms",
     }
     if entity not in paths:
         raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
@@ -868,6 +869,22 @@ async def admin_pdv_list(entity: str, page: int = 1, page_size: int = 50, _: dic
         )
     body = await pdv_get(paths[entity], params=params)
     return body or {"data": [], "current_page": page, "total_pages": 1, "total_records": 0}
+
+
+@admin.get("/pdv/aliquotas")
+async def admin_pdv_aliquotas(_: dict = Depends(require_admin)):
+    """Lista alíquotas ICMS disponíveis no PDV LEGAL para popular select de produtos."""
+    try:
+        body = await pdv_get("/v1/impostos/icms", params={"Pagina": 1})
+    except Exception as e:
+        logger.warning("[admin] aliquotas: %s", e)
+        return {"data": []}
+    # PDV pode retornar lista direta ou {data:[]}; normaliza
+    if isinstance(body, list):
+        return {"data": body, "total_records": len(body)}
+    if isinstance(body, dict) and "data" in body:
+        return body
+    return {"data": body or []}
 
 
 @admin.get("/pdv/{entity}/{cod}")
@@ -921,25 +938,27 @@ async def admin_pdv_create(entity: str, payload: dict, _: dict = Depends(require
         raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
     # Permite enviar tabela de preço junto ao produto (payload._preco)
     preco_payload = None
-    if entity == "produtos" and isinstance(payload, dict) and payload.get("_preco"):
-        preco_payload = payload.pop("_preco")
+    if entity == "produtos" and isinstance(payload, dict):
+        preco_payload = payload.pop("_preco", None)
     try:
         res = await pdv_post(paths[entity], payload)
     except httpx.HTTPStatusError as e:
         raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
-    # cria preço se solicitado
-    if preco_payload and isinstance(res, dict):
+    warnings: list[str] = []
+    # Após criar produto, sempre tenta atualizar a entrada de tabela de preço
+    # (o PDV LEGAL cria automaticamente uma entrada vazia ao criar o produto)
+    if entity == "produtos" and isinstance(res, dict):
         cod = res.get("codigo") or res.get("Codigo") or res.get("id")
         if cod:
-            preco_payload["codProduto"] = int(cod)
-            if not preco_payload.get("codFilial") and config.pdv_cod_filial:
-                preco_payload["codFilial"] = int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else config.pdv_cod_filial
-            try:
-                await pdv_post(PdvRoutes.tabela_preco, preco_payload)
-            except Exception as e:
-                logger.warning("[admin] criar tabela preço: %s", e)
+            _r, _err = await _save_tabela_preco(int(cod), preco_payload)
+            if _err:
+                warnings.append(f"tabela_preco: {_err}")
+                logger.warning("[admin] tabela_preco produto %s: %s", cod, _err)
     _cache.clear()
-    return res or {"ok": True}
+    out = res or {"ok": True}
+    if isinstance(out, dict) and warnings:
+        out = {**out, "warnings": warnings}
+    return out
 
 
 @admin.put("/pdv/{entity}/{cod}")
@@ -948,26 +967,28 @@ async def admin_pdv_update(entity: str, cod: str, payload: dict, _: dict = Depen
     if entity not in route_map:
         raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
     preco_payload = None
-    if entity == "produtos" and isinstance(payload, dict) and payload.get("_preco"):
-        preco_payload = payload.pop("_preco")
+    if entity == "produtos" and isinstance(payload, dict):
+        preco_payload = payload.pop("_preco", None)
     try:
         res = await pdv_put(route_map[entity](cod), payload)
     except httpx.HTTPStatusError as e:
         raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
-    # atualiza/cria preço se solicitado
-    if preco_payload:
-        preco_payload["codProduto"] = int(cod) if str(cod).isdigit() else cod
-        if not preco_payload.get("codFilial") and config.pdv_cod_filial:
-            preco_payload["codFilial"] = int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else config.pdv_cod_filial
+    warnings: list[str] = []
+    if entity == "produtos":
         try:
-            await pdv_put(PdvRoutes.tabela_preco_id(cod), preco_payload)
-        except Exception:
-            try:
-                await pdv_post(PdvRoutes.tabela_preco, preco_payload)
-            except Exception as e:
-                logger.warning("[admin] update tabela preço: %s", e)
+            cod_int = int(cod)
+        except (TypeError, ValueError):
+            cod_int = 0
+        if cod_int:
+            _r, _err = await _save_tabela_preco(cod_int, preco_payload)
+            if _err:
+                warnings.append(f"tabela_preco: {_err}")
+                logger.warning("[admin] tabela_preco update %s: %s", cod, _err)
     _cache.clear()
-    return res or {"ok": True}
+    out = res or {"ok": True}
+    if isinstance(out, dict) and warnings:
+        out = {**out, "warnings": warnings}
+    return out
 
 
 @admin.delete("/pdv/{entity}/{cod}")
@@ -988,6 +1009,75 @@ async def admin_pdv_delete(entity: str, cod: str, _: dict = Depends(require_admi
 # ===================================================================
 def _filial_default() -> int:
     return int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else 0
+
+
+def _build_preco_payload(cod_produto: int, user_preco: dict | None) -> dict:
+    """Monta um TabelaPrecoSaveDto completo com defaults sensatos.
+    user_preco: campos enviados pelo cliente (valor, valorCusto, markup, codCfop, etc.)
+    codAliquota default = 24 (Não Tributado) — pode ser sobrescrito.
+    """
+    up = dict(user_preco or {})
+    out = {
+        "codFilial": int(up.get("codFilial") or _filial_default()),
+        "codProduto": int(cod_produto),
+        "valor": float(up.get("valor") or 0),
+        "valorCusto": float(up.get("valorCusto") or 0),
+        "codAliquota": int(up.get("codAliquota") or 24),  # 24 = Não Tributado (default seguro)
+        "codCfop": str(up.get("codCfop") or "5102"),
+        "codCsosn": str(up.get("codCsosn") or "102"),
+        "codCst": str(up.get("codCst") or ""),
+        "cstPisCofins": str(up.get("cstPisCofins") or "01"),
+        "pis": float(up.get("pis") or 0),
+        "cofins": float(up.get("cofins") or 0),
+        "codServico": int(up.get("codServico") or 0),
+        "federalNacional": float(up.get("federalNacional") or 0),
+        "estadual": float(up.get("estadual") or 0),
+        "federalImportado": float(up.get("federalImportado") or 0),
+        "pausado": bool(up.get("pausado") or False),
+        "estoqueMinimo": float(up.get("estoqueMinimo") or 0),
+        "estoqueMaximo": float(up.get("estoqueMaximo") or 0),
+        "pRedBCEfet": float(up.get("pRedBCEfet") or 0),
+        "picmsEfet": float(up.get("picmsEfet") or 0),
+        "codBeneficiario": str(up.get("codBeneficiario") or ""),
+        "pausadoEstoque": bool(up.get("pausadoEstoque") or False),
+        "markup": float(up.get("markup") or 0),
+        "reformaTributaria": up.get("reformaTributaria") or {
+            "cstIbsCbs": "",
+            "cstClassificacao": "",
+            "creditoPresumido": 0,
+            "pIbsUf": 0,
+            "pRedAliqUf": 0,
+            "pIbsMun": 0,
+            "pRedAliqMun": 0,
+            "pCbs": 0,
+            "pRedAliqCbs": 0,
+        },
+    }
+    return out
+
+
+async def _save_tabela_preco(cod_produto: int, user_preco: dict | None) -> tuple[dict | None, str | None]:
+    """Tenta POST (cria) primeiro. Se já existir, faz PUT (atualiza).
+    Retorna (resultado, warning_msg).
+    """
+    if not cod_produto:
+        return None, "codProduto ausente"
+    preco_payload = _build_preco_payload(cod_produto, user_preco)
+    # 1) POST — cria nova entrada
+    try:
+        r = await pdv_post(PdvRoutes.tabela_preco, preco_payload)
+        return r or {"ok": True, "via": "post"}, None
+    except httpx.HTTPStatusError as e_post:
+        # 2) Fallback PUT — entrada já existe, atualizar
+        try:
+            r = await pdv_put(PdvRoutes.tabela_preco_id(str(cod_produto)), preco_payload)
+            return r or {"ok": True, "via": "put"}, None
+        except httpx.HTTPStatusError as e_put:
+            return None, f"POST {e_post.response.status_code}: {e_post.response.text[:200]}; PUT {e_put.response.status_code}: {e_put.response.text[:200]}"
+        except Exception as e_put:
+            return None, f"POST {e_post.response.status_code}; PUT exceção: {e_put}"
+    except Exception as e:
+        return None, f"POST exceção: {e}"
 
 
 @admin.post("/estoque/{op}")
@@ -1287,16 +1377,12 @@ async def admin_recv_cadastrar_produto(recv_id: str, body: dict, _: dict = Depen
     cod_novo = None
     if isinstance(res, dict):
         cod_novo = res.get("codigo") or res.get("Codigo") or res.get("id")
-    # tabela de preço, se enviada
-    if cod_novo and preco:
-        try:
-            preco_payload = dict(preco)
-            preco_payload["codProduto"] = int(cod_novo)
-            if not preco_payload.get("codFilial") and config.pdv_cod_filial:
-                preco_payload["codFilial"] = _filial_default()
-            await pdv_post(PdvRoutes.tabela_preco, preco_payload)
-        except Exception as e:
-            logger.warning("[recv] preco: %s", e)
+    # tabela de preço — sempre tenta gravar (PDV cria entrada vazia automaticamente)
+    preco_warning = None
+    if cod_novo:
+        _r, preco_warning = await _save_tabela_preco(int(cod_novo), preco if preco else {})
+        if preco_warning:
+            logger.warning("[recv] tabela_preco produto %s: %s", cod_novo, preco_warning)
     # Atualiza o item no recebimento
     itens_atualizados = []
     for it in recv.get("itens", []):
@@ -1322,7 +1408,10 @@ async def admin_recv_cadastrar_produto(recv_id: str, body: dict, _: dict = Depen
         {"id": recv_id}, {"$set": {"itens": itens_atualizados}}
     )
     _cache.clear()
-    return {"ok": True, "codigo": cod_novo, "result": res}
+    out = {"ok": True, "codigo": cod_novo, "result": res}
+    if preco_warning:
+        out["preco_warning"] = preco_warning
+    return out
 
 
 @admin.post("/recebimento/{recv_id}/conferir")
