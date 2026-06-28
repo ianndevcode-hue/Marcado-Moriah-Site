@@ -96,6 +96,10 @@ export const adminApi = {
   async estoqueSaldo(codProduto: string | number) {
     return adminRequest<any>(`/admin/estoque/saldo/${codProduto}`);
   },
+  // ---- Cotações ----
+  async cotacaoAplicarVencedor(cotId: string, body: any) {
+    return adminRequest<any>(`/admin/cotacoes/${cotId}/aplicar-vencedor`, { method: "POST", body: JSON.stringify(body) });
+  },
   // ---- Recebimento NF-e ----
   async recvList() {
     return adminRequest<{ data: any[] }>(`/admin/recebimento`);

@@ -256,9 +256,11 @@ def test_recebimento_xml_save_and_cadastrar(auth, parsed_recv, grupo_codigo):
     recv_id = recv.get("id")
     assert recv_id
 
-    # Try cadastrar produto from item
+    # Try cadastrar produto from item — usa EAN único para evitar conflito com runs anteriores
     item = parsed_recv["itens"][0]
-    ean = item.get("ean_com") or item.get("ean_trib")
+    base_ean = item.get("ean_com") or item.get("ean_trib") or "7891000000000"
+    ts = int(time.time())
+    ean = (base_ean[:6] + f"{ts % 10000000:07d}")[:13].ljust(13, "0")[:13]
     body = {
         "ean": ean,
         "decisao": "individual",

@@ -174,9 +174,12 @@ export default function AdminRecebimento() {
       });
       const j = await adminFetch(`/admin/recebimento/${recvId}/conferir`, {
         method: "POST",
-        body: JSON.stringify({ conferido: conf, conferente }),
+        body: JSON.stringify({ conferido: conf, conferente, sync_pdv: true }),
       });
-      setRelatorio(j);
+      // Backend agora retorna {relatorio, sync_pdv}; compat com versão antiga (retorna só relatorio)
+      const rel = j?.relatorio || j;
+      const sync = j?.sync_pdv || null;
+      setRelatorio({ ...rel, sync_pdv: sync });
       setStep("compare");
     } catch (e: any) {
       setErr(e?.message || "Falha");
@@ -577,6 +580,33 @@ export default function AdminRecebimento() {
               <Text style={[styles.v, { color: colors.accent, fontWeight: "800" }]}>{relatorio.resumo.nao_esperados}</Text>
             </View>
           </View>
+
+          {/* Resultado da sincronização com o PDV LEGAL */}
+          {relatorio.sync_pdv && relatorio.sync_pdv.attempted ? (
+            <View style={[styles.card, { backgroundColor: relatorio.sync_pdv.ok ? "#E8F6EB" : "#FEF2F2" }]}>
+              <Text style={styles.cardTitle}>
+                {relatorio.sync_pdv.ok ? "✓ Estoque sincronizado no PDV LEGAL" : "⚠️ Falha ao sincronizar estoque no PDV LEGAL"}
+              </Text>
+              {relatorio.sync_pdv.ok ? (
+                <>
+                  <Text style={{ color: colors.textSecondary, fontSize: 12 }}>
+                    Entrada de estoque (compra) gravada · {relatorio.sync_pdv.itens_count} itens
+                  </Text>
+                  {relatorio.sync_pdv.cod_fornecedor ? (
+                    <Text style={{ color: colors.textSecondary, fontSize: 12 }}>
+                      Fornecedor vinculado: cód {relatorio.sync_pdv.cod_fornecedor}
+                    </Text>
+                  ) : (
+                    <Text style={{ color: colors.accent, fontSize: 12 }}>
+                      ⚠ Fornecedor não encontrado pelo CNPJ — entrada gravada sem vínculo. Cadastre o fornecedor no PDV para próxima vez.
+                    </Text>
+                  )}
+                </>
+              ) : (
+                <Text style={{ color: colors.savings, fontSize: 12 }}>{relatorio.sync_pdv.error || "Erro desconhecido"}</Text>
+              )}
+            </View>
+          ) : null}
 
           {relatorio.divergentes.length > 0 && (
             <View style={styles.card}>

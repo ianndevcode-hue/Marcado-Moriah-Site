@@ -1,9 +1,10 @@
 // Detalhe / comparação de cotação
 import React, { useEffect, useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { AdminShell } from "@/src/admin-shell";
+import { adminApi } from "@/src/admin-api";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
 import { formatBRL, API_BASE } from "@/src/api";
 
@@ -13,6 +14,12 @@ export default function CotacaoDetail() {
   const [cot, setCot] = useState<any>(null);
   const [comparacao, setComparacao] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [winner, setWinner] = useState<string>("");
+  const [updateSale, setUpdateSale] = useState<boolean>(false);
+  const [markupDefault, setMarkupDefault] = useState<string>("30");
+  const [applying, setApplying] = useState(false);
+  const [applyResult, setApplyResult] = useState<any>(null);
+  const [applyErr, setApplyErr] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -155,6 +162,101 @@ export default function CotacaoDetail() {
               ))}
             </View>
           )}
+
+          {/* APLICAR VENCEDOR — sincroniza valorCusto dos produtos no PDV LEGAL */}
+          {comparacao && (
+            <View style={[styles.card, { borderWidth: 2, borderColor: colors.primary }]}> 
+              <Text style={styles.cardTitle}>📤 Aplicar vencedor no PDV LEGAL</Text>
+              <Text style={{ color: colors.textSecondary, fontSize: 12 }}>
+                Atualiza o <Text style={{ fontWeight: "700" }}>preço de custo</Text> de cada produto no PDV LEGAL com o valor da cotação vencedora. Opcionalmente recalcula o preço de venda usando o markup.
+              </Text>
+              <View style={{ marginTop: 8 }}>
+                <Text style={styles.label}>Fornecedor vencedor (geral)</Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  {cot.suppliers.filter((s: any) => s.submitted_at).map((s: any) => {
+                    const active = winner === s.name;
+                    return (
+                      <Pressable
+                        key={s.token}
+                        testID={`winner-pick-${s.token}`}
+                        onPress={() => setWinner(s.name)}
+                        style={[styles.winnerPill, active && styles.winnerPillActive]}
+                      >
+                        <Ionicons name={active ? "trophy" : "trophy-outline"} size={14} color={active ? "#fff" : colors.textPrimary} />
+                        <Text style={{ color: active ? "#fff" : colors.textPrimary, fontWeight: "700", fontSize: 13 }}>{s.name}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+              <View style={{ flexDirection: "row", gap: 16, marginTop: 10, alignItems: "center" }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Switch
+                    testID="update-sale-toggle"
+                    value={updateSale}
+                    onValueChange={setUpdateSale}
+                    trackColor={{ false: colors.divider, true: colors.primaryLight }}
+                    thumbColor={updateSale ? colors.primary : "#cbd5e1"}
+                  />
+                  <Text style={{ color: colors.textSecondary }}>Recalcular preço de venda</Text>
+                </View>
+                {updateSale ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Text style={{ color: colors.textSecondary }}>Markup default (%)</Text>
+                    <TextInput
+                      testID="markup-default"
+                      value={markupDefault}
+                      onChangeText={(t) => setMarkupDefault(t.replace(/[^0-9.,]/g, ""))}
+                      keyboardType="decimal-pad"
+                      style={[styles.input, { width: 80 }]}
+                    />
+                  </View>
+                ) : null}
+              </View>
+              {applyErr ? <Text style={{ color: colors.savings, marginTop: 6 }}>{applyErr}</Text> : null}
+              {applyResult ? (
+                <View style={{ marginTop: 8, padding: 10, backgroundColor: colors.bg, borderRadius: radii.sm }}>
+                  <Text style={{ fontWeight: "700", color: colors.textPrimary }}>
+                    ✅ Aplicado: {applyResult.applied} produtos · Pulados: {applyResult.skipped} · Erros: {applyResult.errors}
+                  </Text>
+                  {(applyResult.results || []).slice(0, 8).map((r: any) => (
+                    <Text key={r.product_id} style={{ color: r.error ? colors.savings : colors.textSecondary, fontSize: 11 }}>
+                      • {r.name || r.product_id}: {r.ok ? `custo R$ ${r.novo_custo?.toFixed?.(2) || r.novo_custo}${r.novo_valor_venda ? ` → venda R$ ${r.novo_valor_venda?.toFixed?.(2)}` : ""}` : (r.reason || r.error)}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+              <Pressable
+                testID="aplicar-vencedor-btn"
+                disabled={!winner || applying}
+                onPress={async () => {
+                  setApplying(true);
+                  setApplyErr(null);
+                  setApplyResult(null);
+                  try {
+                    const r = await adminApi.cotacaoAplicarVencedor(String(id), {
+                      winner_supplier: winner,
+                      update_sale_price: updateSale,
+                      markup_default: parseFloat(markupDefault) || 0,
+                    });
+                    setApplyResult(r);
+                  } catch (e: any) {
+                    setApplyErr(e?.message || "Falha ao aplicar");
+                  } finally {
+                    setApplying(false);
+                  }
+                }}
+                style={[styles.btnPrimary, { marginTop: 12, alignSelf: "flex-start" }, (!winner || applying) && { opacity: 0.5 }]}
+              >
+                {applying ? <ActivityIndicator color="#fff" /> : (
+                  <>
+                    <Ionicons name="cloud-upload-outline" size={16} color="#fff" />
+                    <Text style={styles.btnPrimaryText}>Aplicar no PDV LEGAL</Text>
+                  </>
+                )}
+              </Pressable>
+            </View>
+          )}
         </View>
       )}
     </AdminShell>
@@ -175,4 +277,10 @@ const styles = StyleSheet.create({
   bestCell: { backgroundColor: "#E8F6EB" },
   priceText: { color: colors.textPrimary, fontWeight: "700" },
   priceSub: { color: colors.textSecondary, fontSize: 11 },
+  label: { fontSize: 12, color: colors.textSecondary, fontWeight: "700", marginBottom: 6 },
+  input: { backgroundColor: colors.bg, borderRadius: radii.sm, paddingHorizontal: 10, paddingVertical: 6, fontSize: fontSize.body, color: colors.textPrimary, borderWidth: 1, borderColor: colors.divider, outlineWidth: 0 } as any,
+  winnerPill: { flexDirection: "row", gap: 6, alignItems: "center", paddingHorizontal: 12, paddingVertical: 8, borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.divider, backgroundColor: colors.white },
+  winnerPillActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  btnPrimary: { flexDirection: "row", gap: 8, alignItems: "center", paddingHorizontal: 18, paddingVertical: 11, borderRadius: radii.pill, backgroundColor: colors.primary },
+  btnPrimaryText: { color: "#fff", fontWeight: "800" },
 });

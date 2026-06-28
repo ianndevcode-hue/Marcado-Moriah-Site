@@ -983,7 +983,7 @@ async def admin_pdv_update(entity: str, cod: str, payload: dict, _: dict = Depen
         except (TypeError, ValueError):
             cod_int = 0
         if cod_int:
-            _r, _err = await _save_tabela_preco(cod_int, preco_payload)
+            _r, _err = await _save_tabela_preco(cod_int, preco_payload, prefer_put=True)
             if _err:
                 warnings.append(f"tabela_preco: {_err}")
                 logger.warning("[admin] tabela_preco update %s: %s", cod, _err)
@@ -1072,28 +1072,68 @@ def _build_preco_payload(cod_produto: int, user_preco: dict | None) -> dict:
     return out
 
 
-async def _save_tabela_preco(cod_produto: int, user_preco: dict | None) -> tuple[dict | None, str | None]:
-    """Tenta POST (cria) primeiro. Se já existir, faz PUT (atualiza).
+async def _find_tabela_preco_entry(cod_produto: int, cod_filial: int) -> dict | None:
+    """Busca a entrada existente de tabela_preco para o produto+filial.
+    PDV LEGAL retorna lista com todas as filiais em /v1/tabelapreco/produto/{cod}.
+    """
+    try:
+        cur = await pdv_get(f"/v1/tabelapreco/produto/{cod_produto}")
+    except Exception:
+        return None
+    if not isinstance(cur, list):
+        return None
+    # Preferência: filial específica; fallback: primeira entrada
+    entry = next((x for x in cur if int(x.get("codFilial") or 0) == int(cod_filial or 0)), None)
+    return entry or (cur[0] if cur else None)
+
+
+async def _save_tabela_preco(cod_produto: int, user_preco: dict | None, prefer_put: bool = False) -> tuple[dict | None, str | None]:
+    """Grava (ou atualiza) tabela_preco. Para create-flow tenta POST→PUT; para edit-flow PUT→POST.
+    PUT requer o **código da entrada de tabela_preco** (não o código do produto).
     Retorna (resultado, warning_msg).
     """
     if not cod_produto:
         return None, "codProduto ausente"
     preco_payload = _build_preco_payload(cod_produto, user_preco)
-    # 1) POST — cria nova entrada
-    try:
-        r = await pdv_post(PdvRoutes.tabela_preco, preco_payload)
-        return r or {"ok": True, "via": "post"}, None
-    except httpx.HTTPStatusError as e_post:
-        # 2) Fallback PUT — entrada já existe, atualizar
+    filial = preco_payload["codFilial"]
+    # busca entrada existente para descobrir o codigo do registro (necessário para PUT)
+    entry = await _find_tabela_preco_entry(cod_produto, filial)
+    entry_codigo = entry.get("codigo") if entry else None
+
+    async def _do_post() -> tuple[dict | None, Exception | None]:
         try:
-            r = await pdv_put(PdvRoutes.tabela_preco_id(str(cod_produto)), preco_payload)
-            return r or {"ok": True, "via": "put"}, None
-        except httpx.HTTPStatusError as e_put:
-            return None, f"POST {e_post.response.status_code}: {e_post.response.text[:200]}; PUT {e_put.response.status_code}: {e_put.response.text[:200]}"
-        except Exception as e_put:
-            return None, f"POST {e_post.response.status_code}; PUT exceção: {e_put}"
-    except Exception as e:
-        return None, f"POST exceção: {e}"
+            return await pdv_post(PdvRoutes.tabela_preco, preco_payload), None
+        except Exception as e:
+            return None, e
+
+    async def _do_put() -> tuple[dict | None, Exception | None]:
+        if not entry_codigo:
+            return None, ValueError("entrada de preço inexistente para PUT")
+        try:
+            return await pdv_put(PdvRoutes.tabela_preco_id(str(entry_codigo)), preco_payload), None
+        except Exception as e:
+            return None, e
+
+    # Define ordem
+    if prefer_put and entry_codigo:
+        first, second = _do_put, _do_post
+        first_name, second_name = "PUT", "POST"
+    else:
+        first, second = _do_post, _do_put
+        first_name, second_name = "POST", "PUT"
+
+    r1, e1 = await first()
+    if e1 is None:
+        return r1 or {"ok": True, "via": first_name.lower()}, None
+    r2, e2 = await second()
+    if e2 is None:
+        return r2 or {"ok": True, "via": second_name.lower()}, None
+
+    def _fmt(e):
+        if isinstance(e, httpx.HTTPStatusError):
+            return f"{e.response.status_code}: {e.response.text[:200]}"
+        return str(e)[:200]
+    return None, f"{first_name} {_fmt(e1)}; {second_name} {_fmt(e2)}"
 
 
 @admin.post("/estoque/{op}")
@@ -1432,12 +1472,18 @@ async def admin_recv_cadastrar_produto(recv_id: str, body: dict, _: dict = Depen
 
 @admin.post("/recebimento/{recv_id}/conferir")
 async def admin_recv_conferir(recv_id: str, body: dict, _: dict = Depends(require_admin)):
-    """Conferência cega: conferente digitou os itens recebidos. Compara com NF-e."""
+    """Conferência cega: conferente digitou os itens recebidos. Compara com NF-e.
+
+    Se body.sync_pdv=True (default), grava entrada de estoque no PDV LEGAL com as
+    quantidades efetivamente conferidas (não as da NF-e) e tenta achar o codFornecedor
+    pelo CNPJ do emitente para vincular.
+    """
     recv = await db.recebimentos.find_one({"id": recv_id}, {"_id": 0})
     if not recv:
         raise HTTPException(status_code=404, detail="Recebimento não encontrado")
 
     conferido_raw = body.get("conferido") or []
+    sync_pdv = body.get("sync_pdv", True)
     # Normaliza
     conferido = [
         {
@@ -1458,6 +1504,85 @@ async def admin_recv_conferir(recv_id: str, body: dict, _: dict = Depends(requir
         for it in recv.get("itens", [])
     ]
     relatorio = comparar_conferencia(esperado, conferido)
+
+    # === Sincroniza estoque no PDV LEGAL ===
+    sync_result: dict[str, Any] = {"attempted": False, "ok": False}
+    if sync_pdv and config.pdv_configured:
+        sync_result["attempted"] = True
+        # Mapa EAN → codProduto via pdv_match dos itens da NF-e
+        ean_to_cod: dict[str, str] = {}
+        ean_to_unit_value: dict[str, float] = {}
+        for it in recv.get("itens", []):
+            cod_pdv = (it.get("pdv_match") or {}).get("codigo")
+            ean = it.get("ean_com") or it.get("ean_trib")
+            if cod_pdv and ean:
+                ean_to_cod[str(ean)] = str(cod_pdv)
+                # valor unitário tributável da NF-e (custo real do fornecedor)
+                ean_to_unit_value[str(ean)] = float(it.get("valor_unit_trib") or 0)
+
+        # Procura codFornecedor pelo CNPJ do emit
+        cod_fornecedor = None
+        cnpj_emit = (recv.get("cnpj_emit") or "").replace(".", "").replace("/", "").replace("-", "")
+        if cnpj_emit:
+            try:
+                fornecedores = await pdv_get_all(PdvRoutes.fornecedor)
+                for f in fornecedores:
+                    cnpj_f = (str(f.get("cpfCnpj") or "")).replace(".", "").replace("/", "").replace("-", "")
+                    if cnpj_f == cnpj_emit:
+                        cod_fornecedor = f.get("codigo")
+                        break
+            except Exception as e:
+                logger.warning("[recv conferir] busca fornecedor: %s", e)
+
+        # Constrói itens da entrada de estoque com qtds efetivamente conferidas
+        itens_entrada: list[dict[str, Any]] = []
+        for c in conferido:
+            cod_p = None
+            # 1. Tenta pelo codigo direto
+            if c.get("codigo") and str(c["codigo"]).isdigit():
+                cod_p = str(c["codigo"])
+            # 2. Tenta pelo EAN do conferido
+            if not cod_p and c.get("ean"):
+                cod_p = ean_to_cod.get(str(c["ean"]))
+            # 3. Tenta pelo EAN no espera (fallback descricao)
+            if not cod_p and c.get("codigo"):
+                cod_p = ean_to_cod.get(str(c["codigo"]))
+            if not cod_p:
+                continue
+            try:
+                cod_p_int = int(cod_p)
+            except (TypeError, ValueError):
+                continue
+            valor_unit = ean_to_unit_value.get(str(c.get("ean") or ""), 0)
+            itens_entrada.append({
+                "codProduto": cod_p_int,
+                "quantidade": float(c.get("qtd") or 0),
+                "valorUnitario": float(valor_unit or 0),
+            })
+
+        if itens_entrada:
+            entrada_payload: dict[str, Any] = {
+                "codFilial": _filial_default(),
+                "dataLancamento": now_dt_pdv(),
+                "obsHistorico": f"Recebimento NFe {recv.get('numero') or recv.get('chave_nfe') or recv_id}",
+                "codClassificacao": 1,  # 1 = Compra
+                "desconto": 0,
+                "acrescimo": 0,
+                "itens": itens_entrada,
+            }
+            if cod_fornecedor:
+                entrada_payload["codFornecedor"] = int(cod_fornecedor)
+            try:
+                ent_res = await pdv_post(PdvRoutes.estoque_entrada, entrada_payload)
+                sync_result.update({"ok": True, "result": ent_res, "itens_count": len(itens_entrada), "cod_fornecedor": cod_fornecedor})
+            except httpx.HTTPStatusError as e:
+                sync_result.update({"ok": False, "error": f"PDV {e.response.status_code}: {e.response.text[:300]}", "itens_count": len(itens_entrada)})
+                logger.warning("[recv conferir] estoque entrada falhou: %s", sync_result["error"])
+            except Exception as e:
+                sync_result.update({"ok": False, "error": str(e)})
+        else:
+            sync_result["error"] = "Nenhum item com codProduto válido para gravar estoque"
+
     await db.recebimentos.update_one(
         {"id": recv_id},
         {"$set": {
@@ -1466,10 +1591,11 @@ async def admin_recv_conferir(recv_id: str, body: dict, _: dict = Depends(requir
                 "by": body.get("conferente") or "?",
                 "at": now_iso(),
                 "relatorio": relatorio,
+                "sync_pdv": sync_result,
             },
         }},
     )
-    return relatorio
+    return {"relatorio": relatorio, "sync_pdv": sync_result}
 
 
 # ===================================================================
@@ -1591,6 +1717,101 @@ async def cotacao_comparar(cot_id: str, _: dict = Depends(require_admin)):
             for s in suppliers
         ],
     }
+
+
+@admin.post("/cotacoes/{cot_id}/aplicar-vencedor")
+async def cotacao_aplicar_vencedor(cot_id: str, body: dict, _: dict = Depends(require_admin)):
+    """Após escolher fornecedor vencedor, atualiza `valorCusto` (e opcionalmente `valor` de venda)
+    de cada produto no PDV LEGAL com base no preço da cotação vencedora.
+
+    Body:
+      {
+        "winner_supplier": "Distribuidor X",   // opcional: aplica este fornecedor para todos os itens
+        "item_overrides": {                    // opcional: por item, especifica supplier diferente
+          "<pdv_product_id>": "Fornecedor Y"
+        },
+        "update_sale_price": false,            // se true, aplica markup atual sobre novo custo
+        "markup_default": 30                   // markup padrão (%) usado se update_sale_price=true
+      }
+    """
+    doc = await db.cotacoes.find_one({"id": cot_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Cotação não encontrada")
+    winner = body.get("winner_supplier")
+    overrides = body.get("item_overrides") or {}
+    update_sale = bool(body.get("update_sale_price"))
+    markup_default = float(body.get("markup_default") or 0)
+
+    suppliers = doc.get("suppliers", [])
+    by_name = {s["name"]: s for s in suppliers}
+
+    results = []
+    for it in doc.get("items", []):
+        pid = str(it["pdv_product_id"])
+        supplier_name = overrides.get(pid) or winner
+        if not supplier_name:
+            results.append({"product_id": pid, "skipped": True, "reason": "sem fornecedor escolhido"})
+            continue
+        sup = by_name.get(supplier_name)
+        if not sup:
+            results.append({"product_id": pid, "skipped": True, "reason": f"fornecedor '{supplier_name}' não encontrado"})
+            continue
+        resp = next((r for r in sup.get("responses", []) if str(r.get("product_id")) == pid), None)
+        if not resp or not resp.get("unit_price"):
+            results.append({"product_id": pid, "skipped": True, "reason": f"fornecedor '{supplier_name}' não cotou este item"})
+            continue
+        novo_custo = float(resp["unit_price"])
+
+        # busca preço atual para preservar campos
+        preco_atual: dict[str, Any] = {}
+        try:
+            cur = await pdv_get(f"/v1/tabelapreco/produto/{pid}")
+            if isinstance(cur, list) and cur:
+                # pega a entrada da filial atual
+                entry = next((x for x in cur if str(x.get("codFilial")) == str(_filial_default())), cur[0])
+                preco_atual = dict(entry or {})
+        except Exception:
+            pass
+
+        novo_preco = dict(preco_atual)
+        novo_preco["valorCusto"] = novo_custo
+        # Atualiza preço de venda se solicitado
+        markup_a_usar = float(preco_atual.get("markup") or 0) or markup_default
+        if update_sale and markup_a_usar > 0:
+            novo_preco["valor"] = round(novo_custo * (1 + markup_a_usar / 100), 2)
+            novo_preco["markup"] = markup_a_usar
+        try:
+            cod_p = int(pid)
+        except (TypeError, ValueError):
+            results.append({"product_id": pid, "skipped": True, "reason": "codProduto inválido"})
+            continue
+        _r, err = await _save_tabela_preco(cod_p, novo_preco, prefer_put=True)
+        results.append({
+            "product_id": pid,
+            "name": it.get("name"),
+            "supplier": supplier_name,
+            "novo_custo": novo_custo,
+            "novo_valor_venda": novo_preco.get("valor") if update_sale else None,
+            "ok": err is None,
+            "error": err,
+        })
+
+    # marca cotação como aplicada
+    await db.cotacoes.update_one(
+        {"id": cot_id},
+        {"$set": {
+            "status": "aplicada",
+            "aplicacao": {
+                "at": now_iso(),
+                "winner_supplier": winner,
+                "item_overrides": overrides,
+                "update_sale_price": update_sale,
+                "results": results,
+            },
+        }},
+    )
+    _cache.clear()
+    return {"ok": True, "applied": sum(1 for r in results if r.get("ok")), "skipped": sum(1 for r in results if r.get("skipped")), "errors": sum(1 for r in results if r.get("error")), "results": results}
 
 
 # ============ ROTAS PÚBLICAS PARA FORNECEDORES (sem auth, com token) ============
