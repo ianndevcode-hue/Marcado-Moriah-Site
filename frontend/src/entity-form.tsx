@@ -1,6 +1,6 @@
 // Componente genérico de formulário CRUD: cria/edita registros do PDV LEGAL via /api/admin/pdv/{entity}
 import React, { useEffect, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, ActivityIndicator } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, ActivityIndicator, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
 import { adminApi } from "@/src/admin-api";
@@ -60,6 +60,8 @@ type Props = {
 
 export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props) {
   const isEdit = recordCode !== null && recordCode !== undefined;
+  const { width } = useWindowDimensions();
+  const isMobile = width < 768;
   const [form, setForm] = useState<any>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -127,10 +129,10 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
 
   return (
     <Modal visible={open} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={styles.modal}>
+      <View style={[styles.overlay, isMobile && { padding: 0 }]}>
+        <View style={[styles.modal, isMobile && { maxWidth: "100%", width: "100%", height: "100%", borderRadius: 0 }]}>
           <View style={styles.head}>
-            <Text style={styles.title}>{isEdit ? `Editar ${schema.title}` : `Novo ${schema.title}`}</Text>
+            <Text style={styles.title} numberOfLines={1}>{isEdit ? `Editar ${schema.title}` : `Novo ${schema.title}`}</Text>
             <Pressable testID="entity-form-close" onPress={onClose} hitSlop={12}>
               <Ionicons name="close" size={24} color={colors.textSecondary} />
             </Pressable>
@@ -140,13 +142,13 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
               <ActivityIndicator color={colors.primary} />
             </View>
           ) : (
-            <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ padding: spacing.lg, gap: spacing.lg }}>
+            <ScrollView style={{ maxHeight: isMobile ? undefined : 560, flex: isMobile ? 1 : undefined }} contentContainerStyle={{ padding: spacing.lg, gap: spacing.lg }}>
               {groupNames.map((gn) => (
                 <View key={gn} style={styles.section}>
                   <Text style={styles.sectionTitle}>{gn}</Text>
                   <View style={styles.fieldsGrid}>
                     {groups[gn].map((f) => (
-                      <FieldInput key={f.key} field={f} value={getPath(form, f.key)} onChange={(v) => updateField(f.key, v)} />
+                      <FieldInput key={f.key} field={f} value={getPath(form, f.key)} onChange={(v) => updateField(f.key, v)} isMobile={isMobile} />
                     ))}
                   </View>
                 </View>
@@ -159,7 +161,7 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
               ) : null}
             </ScrollView>
           )}
-          <View style={styles.foot}>
+          <View style={[styles.foot, isMobile && { paddingHorizontal: spacing.md }]}>
             <Pressable testID="entity-form-cancel" onPress={onClose} style={[styles.btn, styles.btnGhost]}>
               <Text style={{ color: colors.textSecondary, fontWeight: "700" }}>Cancelar</Text>
             </Pressable>
@@ -167,12 +169,12 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
               testID="entity-form-save"
               disabled={saving}
               onPress={handleSave}
-              style={[styles.btn, styles.btnPrimary, saving && { opacity: 0.6 }]}
+              style={[styles.btn, styles.btnPrimary, saving && { opacity: 0.6 }, isMobile && { flex: 1 }]}
             >
               {saving ? <ActivityIndicator color="#fff" /> : (
                 <>
                   <Ionicons name="save-outline" size={16} color="#fff" />
-                  <Text style={{ color: "#fff", fontWeight: "800" }}>Salvar no PDV LEGAL</Text>
+                  <Text style={{ color: "#fff", fontWeight: "800" }}>{isMobile ? "Salvar" : "Salvar no PDV LEGAL"}</Text>
                 </>
               )}
             </Pressable>
@@ -282,8 +284,8 @@ function EntitySelect({ field, value, onChange }: { field: Field; value: any; on
   );
 }
 
-function FieldInput({ field, value, onChange }: { field: Field; value: any; onChange: (v: any) => void }) {
-  const w = field.width ? `${field.width}%` : (field.type === "textarea" || field.type === "image" ? "100%" : "48%");
+function FieldInput({ field, value, onChange, isMobile = false }: { field: Field; value: any; onChange: (v: any) => void; isMobile?: boolean }) {
+  const w = isMobile ? "100%" : (field.width ? `${field.width}%` : (field.type === "textarea" || field.type === "image" ? "100%" : "48%"));
   if (field.type === "bool") {
     return (
       <View style={[styles.fieldWrap, { width: w as any, flexDirection: "row", alignItems: "center", gap: 10 }]}>

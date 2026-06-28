@@ -386,8 +386,8 @@ export function CadastrarProdutoModal({ open, onClose, recvId, item, onSaved }: 
 }
 
 const styles = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center", padding: spacing.lg },
-  modal: { width: "100%", maxWidth: 980, backgroundColor: colors.white, borderRadius: radii.lg, overflow: "hidden", ...shadow.floating },
+  overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.45)", alignItems: "center", justifyContent: "center", padding: spacing.md },
+  modal: { width: "100%", maxWidth: 980, backgroundColor: colors.white, borderRadius: radii.lg, overflow: "hidden", ...shadow.floating, maxHeight: "95%" } as any,
   head: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: spacing.lg, borderBottomWidth: 1, borderColor: colors.divider },
   title: { fontSize: fontSize.heading, fontWeight: "800", color: colors.textPrimary },
   subtitle: { fontSize: 12, color: colors.textSecondary, marginTop: 2 },

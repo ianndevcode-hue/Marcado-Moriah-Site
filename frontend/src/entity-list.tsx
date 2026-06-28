@@ -144,35 +144,67 @@ export function EntityList({ entity, columns, searchKeys = [], emptyMessage, ena
             </View>
           ) : (
             filtered.map((row, idx) => (
-              <View key={String(row.id || row.codigo || idx)} style={[styles.row, idx % 2 === 1 && { backgroundColor: colors.bg }]}>
-                {columns.map((c) => (
-                  <View
-                    key={c.key}
-                    style={[
-                      styles.cellWrap,
-                      c.width ? { width: c.width as any, flex: undefined } : null,
-                    ]}
-                  >
-                    {c.render ? (
-                      c.render(row)
-                    ) : (
-                      <Text style={styles.cellText} numberOfLines={2}>
-                        {row[c.key] === undefined || row[c.key] === null ? "—" : String(row[c.key])}
-                      </Text>
-                    )}
-                  </View>
-                ))}
-                {crudOn && (
-                  <View style={{ width: 120, flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
-                    <Pressable testID={`row-edit-${row.codigo || row.id}`} onPress={() => openEdit(row)} style={styles.rowBtn}>
-                      <Ionicons name="create-outline" size={16} color={colors.primary} />
-                    </Pressable>
-                    <Pressable testID={`row-delete-${row.codigo || row.id}`} onPress={() => doDelete(row)} style={[styles.rowBtn, { borderColor: "#FCA5A5" }]}>
-                      <Ionicons name="trash-outline" size={16} color={colors.savings} />
-                    </Pressable>
-                  </View>
-                )}
-              </View>
+              isDesktop ? (
+                <View key={String(row.id || row.codigo || idx)} style={[styles.row, idx % 2 === 1 && { backgroundColor: colors.bg }]}>
+                  {columns.map((c) => (
+                    <View
+                      key={c.key}
+                      style={[
+                        styles.cellWrap,
+                        c.width ? { width: c.width as any, flex: undefined } : null,
+                      ]}
+                    >
+                      {c.render ? (
+                        c.render(row)
+                      ) : (
+                        <Text style={styles.cellText} numberOfLines={2}>
+                          {row[c.key] === undefined || row[c.key] === null ? "—" : String(row[c.key])}
+                        </Text>
+                      )}
+                    </View>
+                  ))}
+                  {crudOn && (
+                    <View style={{ width: 120, flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+                      <Pressable testID={`row-edit-${row.codigo || row.id}`} onPress={() => openEdit(row)} style={styles.rowBtn}>
+                        <Ionicons name="create-outline" size={16} color={colors.primary} />
+                      </Pressable>
+                      <Pressable testID={`row-delete-${row.codigo || row.id}`} onPress={() => doDelete(row)} style={[styles.rowBtn, { borderColor: "#FCA5A5" }]}>
+                        <Ionicons name="trash-outline" size={16} color={colors.savings} />
+                      </Pressable>
+                    </View>
+                  )}
+                </View>
+              ) : (
+                // Mobile: card layout
+                <View key={String(row.id || row.codigo || idx)} style={styles.mobileCard}>
+                  {columns.map((c, ci) => (
+                    <View key={c.key} style={[styles.mobileField, ci === 0 && { borderTopWidth: 0 }]}>
+                      <Text style={styles.mobileLabel}>{c.label}</Text>
+                      <View style={styles.mobileValue}>
+                        {c.render ? (
+                          c.render(row)
+                        ) : (
+                          <Text style={styles.cellText} numberOfLines={2}>
+                            {row[c.key] === undefined || row[c.key] === null ? "—" : String(row[c.key])}
+                          </Text>
+                        )}
+                      </View>
+                    </View>
+                  ))}
+                  {crudOn && (
+                    <View style={styles.mobileActions}>
+                      <Pressable testID={`row-edit-${row.codigo || row.id}`} onPress={() => openEdit(row)} style={[styles.mobileBtn, { backgroundColor: colors.primaryLight }]}>
+                        <Ionicons name="create-outline" size={16} color={colors.primaryDark} />
+                        <Text style={{ color: colors.primaryDark, fontWeight: "700", fontSize: 13 }}>Editar</Text>
+                      </Pressable>
+                      <Pressable testID={`row-delete-${row.codigo || row.id}`} onPress={() => doDelete(row)} style={[styles.mobileBtn, { backgroundColor: "#FEF2F2", borderWidth: 1, borderColor: "#FCA5A5" }]}>
+                        <Ionicons name="trash-outline" size={16} color={colors.savings} />
+                        <Text style={{ color: colors.savings, fontWeight: "700", fontSize: 13 }}>Remover</Text>
+                      </Pressable>
+                    </View>
+                  )}
+                </View>
+              )
             ))
           )}
         </ScrollView>
@@ -238,4 +270,11 @@ const styles = StyleSheet.create({
   pager: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: spacing.md, borderTopWidth: 1, borderColor: colors.divider, backgroundColor: colors.bg },
   pagerInfo: { color: colors.textSecondary, fontSize: fontSize.small },
   pagerBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.white, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.divider },
+  // Mobile card layout
+  mobileCard: { padding: spacing.md, borderBottomWidth: 1, borderColor: colors.divider, gap: 6 },
+  mobileField: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 12, paddingVertical: 6, borderTopWidth: 1, borderColor: colors.divider },
+  mobileLabel: { fontSize: 11, color: colors.textHint, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4, flexShrink: 0, paddingTop: 2 },
+  mobileValue: { flex: 1, alignItems: "flex-end" },
+  mobileActions: { flexDirection: "row", gap: 8, marginTop: 8 },
+  mobileBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 10, borderRadius: radii.md },
 });
