@@ -1,61 +1,76 @@
 # Moriah Mercado - PRD
 
-## Original Problem Statement (Atualizado)
-Continue o Site Moriah Mercado. Sistema full-stack FastAPI + MongoDB + integração PDV LEGAL.
+## Original Problem Statement
+Sistema full-stack FastAPI + MongoDB + integração via dupla com PDV LEGAL.
 
-### Última iteração (27 Jan 2026)
-**Pedido**: API de via dupla (salvar e gravar) para que cadastros no painel ADM (produtos, clientes, fornecedores, grupos, classes, estoque) sejam automaticamente refletidos no PDV LEGAL. Cadastro/edição de produtos com TODOS os campos (imagens, mockup impressoras, tributários). Estoque com ajustes gravados no PDV. Na revisão de NF-e, permitir cadastrar produtos no PDV diretamente, com decisão de lote/individual e estocavel/venda.
+### Última iteração (28 Jan 2026)
+**Pedido**: garantir gravação na EDIÇÃO de produtos (não só criação), e estender sincronização para COTAÇÕES (aplicar vencedor no PDV LEGAL) e RECEBIMENTOS NF-e (após conferir, gravar entrada de estoque automaticamente).
 
 ## Stack
 - Frontend: Expo Router 6 + React Native Web
 - Backend: FastAPI + Motor (MongoDB async)
 - Database: MongoDB local
-- Integração: PDV LEGAL API v1 (https://api.pdvlegal.com.br)
+- Integração: PDV LEGAL API v1
 
 ## URLs
 - Preview: https://moriah-cotacao-1.preview.emergentagent.com
 - Produção: https://moriah-cotacao-1.emergent.host
 
-## Endpoints Backend (PDV via dupla)
+## Endpoints Backend (Sincronização Via Dupla)
 
-### CRUD genérico
-- `GET/POST/PUT/DELETE /api/admin/pdv/{entity}` onde entity ∈ {produtos, clientes, fornecedores, grupos, classes, impressoras, tabela_preco}
-- POST/PUT em `produtos` aceita campo opcional `_preco` (TabelaPrecoSaveDto) que cria/atualiza tabela de preço da filial no mesmo fluxo
-- Encaminha direto para `/v1/{entidade}` do PDV LEGAL
+### CRUD Produtos (com tabela_preco)
+- `POST /api/admin/pdv/produtos` body inclui `_preco` opcional → cria produto + tabela_preco (POST→PUT fallback)
+- `PUT /api/admin/pdv/produtos/{cod}` body inclui `_preco` opcional → busca entry via GET `/v1/tabelapreco/produto/{cod}` para descobrir o `codigo` da entrada, depois PUT→POST fallback
+- `_save_tabela_preco(cod_produto, user_preco, prefer_put)`: helper genérico que monta TabelaPrecoSaveDto completo com defaults seguros (codAliquota=24, CFOP=5102, CSOSN=102, cstPisCofins=01) e tenta gravar
+- Response retorna `warnings: []` quando há falhas parciais
 
 ### Estoque
-- `POST /api/admin/estoque/{op}` onde op ∈ {entrada, saida, devolucao, inventario}
-- Payload: `{codFilial?, dataLancamento?, obsHistorico?, codClassificacao?, codFornecedor?, desconto?, acrescimo?, itens[{codProduto, quantidade, valorUnitario}]}`
-- Defaults: codClassificacao entrada=1 (compra), saida=5 (perda), devolucao=13 (ajuste)
-- `GET /api/admin/estoque/saldo/{cod}` → consulta saldo
+- `POST /api/admin/estoque/{entrada|saida|devolucao|inventario}` com classificações válidas
+- `GET /api/admin/estoque/saldo/{cod_produto}`
 
-### Recebimento NF-e (auto-cadastro)
-- `POST /api/admin/recebimento/xml/parse` → parser NF-e + match por EAN
-- `POST /api/admin/recebimento/xml/save` → persiste no Mongo (também auto-saved após parse)
-- `POST /api/admin/recebimento/{id}/cadastrar-produto` → cria produto no PDV LEGAL a partir do item, com decisão lote/individual + estocavel/venda + tabela de preço opcional, e atualiza pdv_match
+### Recebimento NF-e (auto-sync estoque após conferir)
+- `POST /api/admin/recebimento/xml/parse` → parser NF-e
+- `POST /api/admin/recebimento/xml/save` → persiste em Mongo
+- `POST /api/admin/recebimento/{id}/cadastrar-produto` → cria produto no PDV a partir de item NF-e
+- `POST /api/admin/recebimento/{id}/conferir` body inclui `sync_pdv:true` (default) → após comparação cega, AUTOMATICAMENTE:
+  - Busca `codFornecedor` no PDV pelo CNPJ do emit da NF-e
+  - Mapeia `codProduto` via `pdv_match.codigo` de cada item conferido
+  - POST `/v1/estoque/entrada` com classificação 1 (Compra), itens conferidos e codFornecedor vinculado
+  - Retorna `{relatorio, sync_pdv: {attempted, ok, itens_count, cod_fornecedor, error?}}`
 
-## Frontend (telas com CRUD completo)
-- `/admin/produtos` → lista + form completo (ProdutoSaveDto + TabelaPrecoSaveDto): descrição cupom/detalhada, EAN, NCM, CEST, unidade, fator unidade, fornecedor, impressora (mockup KDS), tributos (CFOP/CSOSN/CST/PIS/COFINS), origem, imagem (upload base64), opções (fracionado, balança, baixa estoque, etc.)
-- `/admin/clientes`, `/admin/fornecedores` → form completo ClienteSaveDto / FornecedorSaveDto (endereço, contato, conta assinada, IBGE)
-- `/admin/grupos`, `/admin/classes` → form com cor/imagem
-- `/admin/impressoras` (NOVA) → CRUD impressoras / KDS
-- `/admin/estoque` → 4 cards (Entrada/Saída/Devolução/Inventário) + modal com classificação picker + Itens dinâmicos + Saldo lookup
-- `/admin/recebimento` → revisão XML com botão "**Cadastrar no PDV**" por item não encontrado: modal completo com decisão individual/conjunto, unidades por fardo, estocável/venda, descrição cupom/detalhada, EAN, grupo (pills), fornecedor (pills), impressora (pills), unidade, NCM, CEST, origem, preço/custo/markup, CFOP, CSOSN, CST, PIS/COFINS
+### Cotações (aplicar vencedor)
+- `POST /api/admin/cotacoes/{id}/aplicar-vencedor` body:
+  ```json
+  {
+    "winner_supplier": "Distribuidor X",
+    "item_overrides": {"<product_id>": "Fornecedor Y"},
+    "update_sale_price": true,
+    "markup_default": 30
+  }
+  ```
+  Para cada item, busca preço atual no PDV, atualiza `valorCusto` com preço da cotação vencedora, opcionalmente recalcula `valor` (preço venda) usando markup. Retorna `{applied, skipped, errors, results: []}`. Marca cotação como `status: "aplicada"`.
 
-## Verificado (27 Jan 2026)
-- ✅ POST `/api/admin/pdv/grupos` cria grupo no PDV (testado: cod=447059)
-- ✅ DELETE `/api/admin/pdv/grupos/{cod}` remove
-- ✅ POST `/api/admin/pdv/produtos` com `_preco` cria produto + tabela de preço (testado: cod=10244927)
-- ✅ POST `/api/admin/estoque/entrada` aceita (precisa codFornecedor>0)
-- ✅ GET `/api/admin/estoque/saldo/{cod}` retorna saldo por filial
-- ⚠️ PDV LEGAL retorna 500 em `/v1/estoque/saida|devolucao|inventario` para alguns produtos — **bug do servidor PDV LEGAL**, nosso backend repassa o erro corretamente
-- ✅ Testing agent: 20/23 cenários OK (3 skipped são bug upstream PDV)
+### Aliquotas
+- `GET /api/admin/pdv/aliquotas` → lista 75 alíquotas ICMS para popular select (`{codigo, nome}`)
+
+## Frontend
+- Schema produto com **entity-select pesquisável** para: Grupo, Fornecedor, Impressora/KDS, Alíquota ICMS (busca dinâmica)
+- `/admin/cotacao/[id]` → novo painel "Aplicar vencedor no PDV LEGAL" com seleção de fornecedor, toggle "Recalcular preço de venda" e markup default
+- `/admin/recebimento` → após conferir, mostra card "✓ Estoque sincronizado no PDV LEGAL" com itens_count e cod_fornecedor (ou erro se falhar)
+
+## Validações (28 Jan 2026 - testing_agent_v3 iteration_2)
+- ✅ POST `/api/admin/pdv/produtos` com `_preco{valor:10,valorCusto:5,markup:100}` → grava entry no PDV com codAliquota=24
+- ✅ PUT `/api/admin/pdv/produtos/{cod}` com `_preco{valor:25,valorCusto:15,markup:67}` → atualiza entry SEM warnings (bug do PUT corrigido)
+- ✅ Cotação aplicar vencedor: valorCusto vira 9.99 e valor=9.99*1.5=14.99 no PDV
+- ✅ Recebimento conferir com sync_pdv=true: grava `/v1/estoque/entrada` com classificação Compra e codFornecedor vinculado
+- ✅ GET `/api/admin/pdv/aliquotas` retorna 75 alíquotas
+- **Suite test_pdv_dupla_v2.py: 8/8 PASSED**, total 35/35 testes relevantes OK
 
 ## Backlog
-- P1: Hash bcrypt para admin password (hoje plain via env)
-- P1: Restringir ALLOWED_ORIGINS em prod
-- P2: Adicionar Pydantic models para validar payloads de estoque
-- P2: Modularizar server.py (1590 linhas) em admin_pdv.py, admin_estoque.py, admin_recebimento.py
-- P2: Cap em pdv_get_all (max_pages=50)
-- P2: Tratar 500 do PDV com mensagem amigável "PDV LEGAL indisponível" em vez de repassar texto interno
-- P3: Investigar com suporte PDV LEGAL os 500 em estoque/saida/devolucao/inventario
+- P1: Hash bcrypt admin password; restringir ALLOWED_ORIGINS em prod
+- P1: **Modularizar server.py** (1916 linhas) em admin_pdv.py / admin_estoque.py / admin_recebimento.py / cotacoes.py
+- P2: Adicionar GET `/api/admin/pdv/tabela_preco/produto/{cod}` (proxy) para facilitar inspeção no frontend
+- P2: Refatorar `cotacao_aplicar_vencedor` para reaproveitar `_find_tabela_preco_entry` (atualmente duplica lógica)
+- P2: Cache de fornecedor por CNPJ em `admin_recv_conferir` (atualmente carrega TODOS via pdv_get_all)
+- P2: Pydantic models para validar payloads de `/pdv/produtos` (atualmente aceita dict cru)
+- P3: Documentar comportamento quando EAN do conferido ≠ EAN da NF-e (valorUnitario fica 0)
