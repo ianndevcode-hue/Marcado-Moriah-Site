@@ -1,6 +1,6 @@
 // Login do painel admin
 import React, { useEffect, useState } from "react";
-import { Image, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
@@ -8,6 +8,8 @@ import { adminApi, getAdminToken } from "@/src/admin-api";
 
 export default function AdminLogin() {
   const router = useRouter();
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 900;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -33,20 +35,32 @@ export default function AdminLogin() {
   };
 
   return (
-    <View style={styles.root}>
-      <View style={styles.bgLeft}>
-        <Image
-          source={require("../../assets/images/moriah_logo.png")}
-          style={{ width: 240, height: 185, resizeMode: "contain" }}
-        />
-        <Text style={styles.bgTitle}>Painel Administrativo</Text>
-        <Text style={styles.bgSub}>Gerencie produtos, estoque, clientes e cotações.</Text>
-        <View style={{ gap: 8, marginTop: 24 }}>
-          <View style={styles.bgFeature}><Ionicons name="checkmark-circle" size={18} color={colors.white} /><Text style={styles.bgFeatureText}>Integração ao vivo com PDV LEGAL</Text></View>
-          <View style={styles.bgFeature}><Ionicons name="checkmark-circle" size={18} color={colors.white} /><Text style={styles.bgFeatureText}>CRUD completo de produtos e clientes</Text></View>
-          <View style={styles.bgFeature}><Ionicons name="checkmark-circle" size={18} color={colors.white} /><Text style={styles.bgFeatureText}>Leads do Clube em tempo real</Text></View>
+    <View style={[styles.root, !isDesktop && { flexDirection: "column" }]}>
+      {isDesktop ? (
+        <View style={styles.bgLeft}>
+          <Image
+            source={require("../../assets/images/moriah_logo.png")}
+            style={{ width: 240, height: 185, resizeMode: "contain" }}
+          />
+          <Text style={styles.bgTitle}>Painel Administrativo</Text>
+          <Text style={styles.bgSub}>Gerencie produtos, estoque, clientes e cotações.</Text>
+          <View style={{ gap: 8, marginTop: 24 }}>
+            <View style={styles.bgFeature}><Ionicons name="checkmark-circle" size={18} color={colors.white} /><Text style={styles.bgFeatureText}>Integração ao vivo com PDV LEGAL</Text></View>
+            <View style={styles.bgFeature}><Ionicons name="checkmark-circle" size={18} color={colors.white} /><Text style={styles.bgFeatureText}>CRUD completo de produtos e clientes</Text></View>
+            <View style={styles.bgFeature}><Ionicons name="checkmark-circle" size={18} color={colors.white} /><Text style={styles.bgFeatureText}>Leads do Clube em tempo real</Text></View>
+          </View>
         </View>
-      </View>
+      ) : (
+        // Cabeçalho compacto no mobile (sem painel lateral cheio)
+        <View style={styles.mobHeader}>
+          <Image
+            source={require("../../assets/images/moriah_logo.png")}
+            style={{ width: 96, height: 74, resizeMode: "contain" }}
+          />
+          <Text style={[styles.bgTitle, { fontSize: fontSize.h1, textAlign: "center" }]}>Painel Administrativo</Text>
+          <Text style={[styles.bgSub, { textAlign: "center", fontSize: fontSize.small }]}>Gestão completa do mercado.</Text>
+        </View>
+      )}
 
       <View style={styles.formSide}>
         <View style={styles.card}>
@@ -124,6 +138,7 @@ const styles = StyleSheet.create({
     gap: 16,
     display: "flex" as any,
   },
+  mobHeader: { backgroundColor: colors.primary, padding: spacing.lg, paddingTop: 32, alignItems: "center", gap: 8 },
   bgTitle: { fontSize: 32, fontWeight: "900", color: colors.white },
   bgSub: { color: colors.white, opacity: 0.9, fontSize: fontSize.title },
   bgFeature: { flexDirection: "row", gap: 8, alignItems: "center" },

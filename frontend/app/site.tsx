@@ -232,7 +232,7 @@ export default function SiteHome() {
             <View style={{ alignItems: "center", maxWidth: 720, gap: 6 }}>
               <View style={styles.sectionChip}><Text style={styles.sectionChipText}>CATEGORIAS</Text></View>
               <Text style={styles.sectionTitle}>Encontre o que precisa</Text>
-              <Text style={styles.sectionSub}>{categories.length} categorias disponíveis em loja e no app.</Text>
+              <Text style={styles.sectionSub}>{categories.length > 12 ? `${categories.length} categorias disponíveis em loja e no app — veja as ${Math.min(12, categories.length)} mais populares abaixo.` : `${categories.length} categorias disponíveis em loja e no app.`}</Text>
             </View>
             <View style={[styles.catGrid, { maxWidth: 1200 }]}>
               {categories.slice(0, 12).map((c) => (
