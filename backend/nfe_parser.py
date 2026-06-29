@@ -66,6 +66,7 @@ def parse_nfe_xml(xml_content: str) -> dict[str, Any]:
     total = inf.find("nfe:total/nfe:ICMSTot", NS)
 
     chave = inf.get("Id", "").replace("NFe", "")
+    ender = emit.find("nfe:enderEmit", NS) if emit is not None else None
     header = {
         "chave": chave,
         "numero": _txt(ide, "nfe:nNF"),
@@ -75,6 +76,20 @@ def parse_nfe_xml(xml_content: str) -> dict[str, Any]:
         "nome_emit": _txt(emit, "nfe:xNome"),
         "fantasia_emit": _txt(emit, "nfe:xFant"),
         "ie_emit": _txt(emit, "nfe:IE"),
+        "im_emit": _txt(emit, "nfe:IM"),
+        "crt_emit": _txt(emit, "nfe:CRT"),
+        # Endereço do emitente
+        "endereco_emit": {
+            "logradouro": _txt(ender, "nfe:xLgr"),
+            "numero": _txt(ender, "nfe:nro"),
+            "complemento": _txt(ender, "nfe:xCpl"),
+            "bairro": _txt(ender, "nfe:xBairro"),
+            "cod_municipio": _txt(ender, "nfe:cMun"),
+            "municipio": _txt(ender, "nfe:xMun"),
+            "uf": _txt(ender, "nfe:UF"),
+            "cep": _txt(ender, "nfe:CEP"),
+            "telefone": _txt(ender, "nfe:fone"),
+        },
         "valor_total": _num(total, "nfe:vNF"),
         "valor_produtos": _num(total, "nfe:vProd"),
         "valor_desconto": _num(total, "nfe:vDesc"),

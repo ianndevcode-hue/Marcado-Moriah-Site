@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { AdminShell } from "@/src/admin-shell";
 import { adminApi } from "@/src/admin-api";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
+import { EntitySelect } from "@/src/entity-form";
 
-type MovItem = { codProduto: number | string; quantidade: number; valorUnitario: number };
+type MovItem = { codProduto: number | string; quantidade: string; valorUnitario: string };
 type Op = "entrada" | "saida" | "devolucao" | "inventario";
 
 const OP_LABEL: Record<Op, string> = {
@@ -22,7 +23,6 @@ const OP_ICON: Record<Op, any> = {
   inventario: "checkbox",
 };
 
-// Códigos de classificação aceitos pelo PDV LEGAL
 const CLASSIFICACOES: Record<Op, Array<{ value: number; label: string }>> = {
   entrada: [
     { value: 1, label: "1 - Compra" },
@@ -40,14 +40,7 @@ const CLASSIFICACOES: Record<Op, Array<{ value: number; label: string }>> = {
     { value: 15, label: "15 - Avariado" },
     { value: 16, label: "16 - Furto" },
     { value: 17, label: "17 - Bonificação" },
-    { value: 18, label: "18 - Amostra" },
-    { value: 19, label: "19 - Doação" },
-    { value: 20, label: "20 - Cortesia" },
-    { value: 21, label: "21 - Processo Produtivo" },
-    { value: 22, label: "22 - Demonstração" },
     { value: 23, label: "23 - Outros (Saída)" },
-    { value: 25, label: "25 - Acerto" },
-    { value: 26, label: "26 - Estoque Inicial" },
   ],
   devolucao: [
     { value: 13, label: "13 - Ajuste/Outros" },
@@ -56,29 +49,83 @@ const CLASSIFICACOES: Record<Op, Array<{ value: number; label: string }>> = {
   inventario: [],
 };
 
+// Aceita "1,5" ou "1.5" ou "1500" → number. Mantém digitação livre no input.
+function toNumber(s: string): number {
+  if (!s) return 0;
+  const norm = String(s).replace(/[^\d.,-]/g, "").replace(/\.(?=.*[.,])/g, "").replace(",", ".");
+  const n = parseFloat(norm);
+  return isNaN(n) ? 0 : n;
+}
+
+// Campo numérico que aceita vírgula E ponto sem perder o que o usuário digitou
+function NumInput({ value, onChange, placeholder, testID }: { value: string; onChange: (v: string) => void; placeholder?: string; testID?: string }) {
+  return (
+    <TextInput
+      testID={testID}
+      value={value}
+      onChangeText={(t) => onChange(t.replace(/[^\d.,-]/g, ""))}
+      placeholder={placeholder || "0,00"}
+      placeholderTextColor={colors.textHint}
+      keyboardType="decimal-pad"
+      style={styles.input}
+    />
+  );
+}
+
+const FORNEC_FIELD = {
+  key: "codFornecedor",
+  label: "Fornecedor",
+  type: "entity-select" as const,
+  entityRef: { entity: "fornecedores", valueKey: "codigo", labelKey: "nome", fallbackLabelKey: "razaoSocial", pageSize: 500 },
+};
+
+const PROD_FIELD = {
+  key: "codProduto",
+  label: "Produto",
+  type: "entity-select" as const,
+  entityRef: { entity: "produtos", valueKey: "codigo", labelKey: "descricaoCupom", fallbackLabelKey: "descricaoDetalhada", pageSize: 500 },
+};
+
 export default function AdminEstoque() {
   const [op, setOp] = useState<Op | null>(null);
   const [obs, setObs] = useState("");
-  const [codFornecedor, setCodFornecedor] = useState<string>("");
+  const [codFornecedor, setCodFornecedor] = useState<any>(0);
   const [codClassificacao, setCodClassificacao] = useState<number>(0);
-  const [itens, setItens] = useState<MovItem[]>([{ codProduto: "", quantidade: 1, valorUnitario: 0 }]);
+  const [itens, setItens] = useState<MovItem[]>([{ codProduto: "", quantidade: "1", valorUnitario: "" }]);
   const [saving, setSaving] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  // Saldo lookup
-  const [saldoCod, setSaldoCod] = useState("");
+  // Saldo lookup (agora por entity-select)
+  const [saldoCod, setSaldoCod] = useState<any>(0);
   const [saldoRes, setSaldoRes] = useState<any>(null);
   const [saldoLoading, setSaldoLoading] = useState(false);
+
+  // Histórico de movimentações
+  const [movs, setMovs] = useState<any[]>([]);
+  const [movsLoading, setMovsLoading] = useState(false);
+
+  const loadMovs = async () => {
+    setMovsLoading(true);
+    try {
+      const r = await adminApi.estoqueMovs(50);
+      setMovs(r?.data || []);
+    } catch {
+      setMovs([]);
+    } finally {
+      setMovsLoading(false);
+    }
+  };
+
+  useEffect(() => { loadMovs(); }, []);
 
   const openOp = (o: Op) => {
     setOp(o);
     setObs("");
-    setCodFornecedor("");
-    // Default classification
+    setCodFornecedor(0);
     const defaults: Record<Op, number> = { entrada: 1, saida: 5, devolucao: 13, inventario: 0 };
     setCodClassificacao(defaults[o]);
-    setItens([{ codProduto: "", quantidade: 1, valorUnitario: 0 }]);
+    setItens([{ codProduto: "", quantidade: "1", valorUnitario: "" }]);
     setErr(null);
     setResultMsg(null);
   };
@@ -88,16 +135,19 @@ export default function AdminEstoque() {
   const updateItem = (idx: number, patch: Partial<MovItem>) => {
     setItens((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
   };
-  const addItem = () => setItens((prev) => [...prev, { codProduto: "", quantidade: 1, valorUnitario: 0 }]);
+  const addItem = () => setItens((prev) => [...prev, { codProduto: "", quantidade: "1", valorUnitario: "" }]);
   const removeItem = (idx: number) => setItens((prev) => prev.filter((_, i) => i !== idx));
 
   async function save() {
     setErr(null);
     setResultMsg(null);
-    // Validate
-    const cleanItens = itens.filter((it) => it.codProduto !== "" && Number(it.quantidade) > 0);
+    const cleanItens = itens.filter((it) => Number(it.codProduto) > 0 && toNumber(it.quantidade) > 0);
     if (cleanItens.length === 0) {
-      setErr("Adicione ao menos um item com Cód. Produto e quantidade > 0.");
+      setErr("Selecione ao menos um produto e informe quantidade > 0.");
+      return;
+    }
+    if (op === "entrada" && !Number(codFornecedor)) {
+      setErr("Selecione o fornecedor (obrigatório para entrada).");
       return;
     }
     setSaving(true);
@@ -105,10 +155,13 @@ export default function AdminEstoque() {
       if (op === "inventario") {
         const payload: any = {
           obsHistorico: obs,
-          itens: cleanItens.map((it) => ({ codProduto: Number(it.codProduto), quantidadeContada: Number(it.quantidade) })),
+          itens: cleanItens.map((it) => ({ codProduto: Number(it.codProduto), quantidadeContada: toNumber(it.quantidade) })),
         };
         const r = await adminApi.estoqueOp("inventario", payload);
-        setResultMsg(`Inventário gravado no PDV LEGAL. Resposta: ${JSON.stringify(r).slice(0, 200)}`);
+        setResultMsg(`✓ Inventário gravado no PDV LEGAL.`);
+        loadMovs();
+        // eslint-disable-next-line no-console
+        console.log("inventario resp:", r);
       } else {
         const payload: any = {
           obsHistorico: obs,
@@ -117,15 +170,18 @@ export default function AdminEstoque() {
           codClassificacao: codClassificacao,
           itens: cleanItens.map((it) => ({
             codProduto: Number(it.codProduto),
-            quantidade: Number(it.quantidade),
-            valorUnitario: Number(it.valorUnitario) || 0,
+            quantidade: toNumber(it.quantidade),
+            valorUnitario: toNumber(it.valorUnitario) || 0,
           })),
         };
-        if (op === "entrada" && codFornecedor) payload.codFornecedor = Number(codFornecedor);
+        if (op === "entrada" && Number(codFornecedor)) payload.codFornecedor = Number(codFornecedor);
         const r = await adminApi.estoqueOp(op as any, payload);
-        setResultMsg(`Movimentação ${op} gravada no PDV LEGAL. Resposta: ${JSON.stringify(r).slice(0, 200)}`);
+        setResultMsg(`✓ Movimentação ${op} gravada no PDV LEGAL.`);
+        loadMovs();
+        // eslint-disable-next-line no-console
+        console.log("estoque resp:", r);
       }
-      setItens([{ codProduto: "", quantidade: 1, valorUnitario: 0 }]);
+      setItens([{ codProduto: "", quantidade: "1", valorUnitario: "" }]);
     } catch (e: any) {
       setErr(e?.message || "Falha ao gravar no PDV LEGAL");
     } finally {
@@ -134,11 +190,11 @@ export default function AdminEstoque() {
   }
 
   async function lookupSaldo() {
-    if (!saldoCod) return;
+    if (!Number(saldoCod)) return;
     setSaldoLoading(true);
     setSaldoRes(null);
     try {
-      const r = await adminApi.estoqueSaldo(saldoCod);
+      const r = await adminApi.estoqueSaldo(Number(saldoCod));
       setSaldoRes(r);
     } catch (e: any) {
       setSaldoRes({ error: e?.message || "Falha" });
@@ -164,7 +220,7 @@ export default function AdminEstoque() {
                   {o === "entrada" && "Compras, NF-e, manuais"}
                   {o === "saida" && "Perdas, ajustes p/ baixo"}
                   {o === "devolucao" && "Retorno ao estoque"}
-                  {o === "inventario" && "Contagem física → ajuste automático"}
+                  {o === "inventario" && "Contagem física → ajuste"}
                 </Text>
               </Pressable>
             ))}
@@ -173,20 +229,12 @@ export default function AdminEstoque() {
 
         <View style={[styles.card, { padding: spacing.lg }]}>
           <Text style={styles.h2}>Saldo de Estoque por Produto</Text>
-          <View style={{ flexDirection: "row", gap: 10, marginTop: 10, alignItems: "flex-end" }}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.label}>Cód. Produto (PDV)</Text>
-              <TextInput
-                testID="saldo-cod"
-                value={saldoCod}
-                onChangeText={(t) => setSaldoCod(t.replace(/[^0-9]/g, ""))}
-                placeholder="Ex: 1234"
-                placeholderTextColor={colors.textHint}
-                keyboardType="number-pad"
-                style={styles.input}
-              />
+          <View style={{ flexDirection: "row", gap: 10, marginTop: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+            <View style={{ flex: 1, minWidth: 220 }}>
+              <Text style={styles.label}>Produto</Text>
+              <EntitySelect field={PROD_FIELD as any} value={saldoCod} onChange={(v) => setSaldoCod(v || 0)} />
             </View>
-            <Pressable testID="saldo-search" onPress={lookupSaldo} disabled={saldoLoading} style={[styles.btnPrimary, saldoLoading && { opacity: 0.6 }]}>
+            <Pressable testID="saldo-search" onPress={lookupSaldo} disabled={saldoLoading || !Number(saldoCod)} style={[styles.btnPrimary, (saldoLoading || !Number(saldoCod)) && { opacity: 0.6 }]}>
               {saldoLoading ? <ActivityIndicator color="#fff" /> : (
                 <>
                   <Ionicons name="search" size={16} color="#fff" />
@@ -196,10 +244,70 @@ export default function AdminEstoque() {
             </Pressable>
           </View>
           {saldoRes ? (
-            <View style={{ marginTop: 14, padding: 14, backgroundColor: colors.bg, borderRadius: radii.md, borderWidth: 1, borderColor: colors.divider }}>
-              <Text style={{ fontSize: 12, color: colors.textSecondary, fontFamily: "monospace" }}>{JSON.stringify(saldoRes, null, 2)}</Text>
+            <View style={styles.saldoBox}>
+              {saldoRes.error ? (
+                <Text style={{ color: colors.savings }}>{String(saldoRes.error)}</Text>
+              ) : (
+                <>
+                  <Text style={styles.saldoTotal}>
+                    Saldo total: <Text style={{ color: colors.primaryDark, fontWeight: "800" }}>{saldoRes.saldoTotal ?? 0}</Text>
+                  </Text>
+                  {(saldoRes.filiais || []).map((f: any, i: number) => (
+                    <Text key={i} style={{ color: colors.textSecondary, fontSize: 13 }}>
+                      Filial {f.codFilial}: {f.saldo}
+                    </Text>
+                  ))}
+                </>
+              )}
             </View>
           ) : null}
+        </View>
+
+        {/* Tabela de movimentações */}
+        <View style={[styles.card, { padding: spacing.lg }]}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <Text style={styles.h2}>Últimas movimentações</Text>
+            <Pressable onPress={loadMovs} testID="movs-refresh" disabled={movsLoading} style={styles.refreshBtn}>
+              <Ionicons name="refresh" size={16} color={colors.primary} />
+              <Text style={{ color: colors.primary, fontWeight: "700", fontSize: 12 }}>{movsLoading ? "Atualizando..." : "Atualizar"}</Text>
+            </Pressable>
+          </View>
+          {movs.length === 0 && !movsLoading ? (
+            <Text style={{ color: colors.textHint }}>Nenhuma movimentação registrada ainda neste app.</Text>
+          ) : (
+            <ScrollView horizontal style={{ width: "100%" }}>
+              <View style={{ minWidth: 720 }}>
+                <View style={[styles.movRow, styles.movHead]}>
+                  <Text style={[styles.movCell, styles.movCellHead, { flex: 1 }]}>Data</Text>
+                  <Text style={[styles.movCell, styles.movCellHead, { width: 100 }]}>Operação</Text>
+                  <Text style={[styles.movCell, styles.movCellHead, { flex: 1.5 }]}>Observação</Text>
+                  <Text style={[styles.movCell, styles.movCellHead, { width: 60, textAlign: "right" }]}>Itens</Text>
+                  <Text style={[styles.movCell, styles.movCellHead, { width: 100, textAlign: "right" }]}>Status</Text>
+                </View>
+                {movs.map((m, i) => {
+                  const dt = m.created_at ? new Date(m.created_at).toLocaleString("pt-BR") : "—";
+                  const obsTxt = m.payload?.obsHistorico || "—";
+                  const itC = (m.payload?.itens || []).length;
+                  const okStatus = m.error ? false : true;
+                  return (
+                    <View key={m.id || i} style={styles.movRow} testID={`mov-row-${i}`}>
+                      <Text style={[styles.movCell, { flex: 1, fontSize: 12 }]}>{dt}</Text>
+                      <Text style={[styles.movCell, { width: 100 }]}>
+                        <Text style={{ color: m.op === "entrada" ? colors.success : (m.op === "saida" ? colors.savings : colors.accent), fontWeight: "800", fontSize: 12 }}>
+                          {String(m.op || "").toUpperCase()}
+                        </Text>
+                      </Text>
+                      <Text style={[styles.movCell, { flex: 1.5, fontSize: 12 }]} numberOfLines={1}>{obsTxt}</Text>
+                      <Text style={[styles.movCell, { width: 60, textAlign: "right", fontSize: 12 }]}>{itC}</Text>
+                      <Text style={[styles.movCell, { width: 100, textAlign: "right", fontWeight: "700", fontSize: 12, color: okStatus ? colors.success : colors.savings }]}>
+                        {okStatus ? "✓ OK" : "✗ Erro"}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          )}
         </View>
       </View>
 
@@ -216,7 +324,7 @@ export default function AdminEstoque() {
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </Pressable>
             </View>
-            <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }}>
+            <ScrollView style={{ maxHeight: 600 }} contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }}>
               <View>
                 <Text style={styles.label}>Observação / Histórico</Text>
                 <TextInput
@@ -230,15 +338,11 @@ export default function AdminEstoque() {
               </View>
               {op === "entrada" && (
                 <View>
-                  <Text style={styles.label}>Cód. Fornecedor (obrigatório para entrada)</Text>
-                  <TextInput
-                    testID="op-fornec"
+                  <Text style={styles.label}>Fornecedor *</Text>
+                  <EntitySelect
+                    field={FORNEC_FIELD as any}
                     value={codFornecedor}
-                    onChangeText={(t) => setCodFornecedor(t.replace(/[^0-9]/g, ""))}
-                    placeholder="Cód. PDV"
-                    placeholderTextColor={colors.textHint}
-                    keyboardType="number-pad"
-                    style={styles.input}
+                    onChange={(v) => setCodFornecedor(v || 0)}
                   />
                 </View>
               )}
@@ -267,37 +371,31 @@ export default function AdminEstoque() {
               <Text style={styles.label}>Itens</Text>
               {itens.map((it, idx) => (
                 <View key={idx} style={styles.itemRow}>
-                  <View style={{ flex: 1.3 }}>
-                    <Text style={styles.miniLabel}>Cód. Produto *</Text>
-                    <TextInput
-                      testID={`item-cod-${idx}`}
-                      value={String(it.codProduto)}
-                      onChangeText={(t) => updateItem(idx, { codProduto: t.replace(/[^0-9]/g, "") })}
-                      placeholder="Ex: 1234"
-                      placeholderTextColor={colors.textHint}
-                      keyboardType="number-pad"
-                      style={styles.input}
+                  <View style={{ flex: 2, minWidth: 200 }}>
+                    <Text style={styles.miniLabel}>Produto *</Text>
+                    <EntitySelect
+                      field={PROD_FIELD as any}
+                      value={it.codProduto}
+                      onChange={(v) => updateItem(idx, { codProduto: v || "" })}
                     />
                   </View>
-                  <View style={{ flex: 1 }}>
+                  <View style={{ flex: 0.8, minWidth: 110 }}>
                     <Text style={styles.miniLabel}>{op === "inventario" ? "Qtd. contada *" : "Quantidade *"}</Text>
-                    <TextInput
+                    <NumInput
                       testID={`item-qtd-${idx}`}
-                      value={String(it.quantidade)}
-                      onChangeText={(t) => updateItem(idx, { quantidade: parseFloat(t.replace(",", ".")) || 0 })}
-                      keyboardType="decimal-pad"
-                      style={styles.input}
+                      value={it.quantidade}
+                      onChange={(v) => updateItem(idx, { quantidade: v })}
+                      placeholder="0"
                     />
                   </View>
                   {op !== "inventario" && (
-                    <View style={{ flex: 1 }}>
+                    <View style={{ flex: 0.8, minWidth: 110 }}>
                       <Text style={styles.miniLabel}>Valor unitário</Text>
-                      <TextInput
+                      <NumInput
                         testID={`item-val-${idx}`}
-                        value={String(it.valorUnitario)}
-                        onChangeText={(t) => updateItem(idx, { valorUnitario: parseFloat(t.replace(",", ".")) || 0 })}
-                        keyboardType="decimal-pad"
-                        style={styles.input}
+                        value={it.valorUnitario}
+                        onChange={(v) => updateItem(idx, { valorUnitario: v })}
+                        placeholder="0,00"
                       />
                     </View>
                   )}
@@ -310,8 +408,18 @@ export default function AdminEstoque() {
                 <Ionicons name="add" size={16} color={colors.primary} />
                 <Text style={{ color: colors.primary, fontWeight: "700" }}>Adicionar item</Text>
               </Pressable>
-              {err ? <Text style={{ color: colors.savings }}>{err}</Text> : null}
-              {resultMsg ? <Text style={{ color: colors.success }}>{resultMsg}</Text> : null}
+              {err ? (
+                <View style={styles.errBox}>
+                  <Ionicons name="warning-outline" size={18} color={colors.savings} />
+                  <Text style={{ color: colors.savings, flex: 1 }}>{err}</Text>
+                </View>
+              ) : null}
+              {resultMsg ? (
+                <View style={styles.okBox}>
+                  <Ionicons name="checkmark-circle" size={18} color={colors.success} />
+                  <Text style={{ color: colors.success, flex: 1 }}>{resultMsg}</Text>
+                </View>
+              ) : null}
             </ScrollView>
             <View style={styles.modalFoot}>
               <Pressable onPress={closeOp} style={[styles.btnGhost]} testID="op-cancel">
@@ -355,4 +463,13 @@ const styles = StyleSheet.create({
   addItemBtn: { flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 8, borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.primary, borderStyle: "dashed" },
   btnPrimary: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 18, paddingVertical: 11, borderRadius: radii.pill, backgroundColor: colors.primary },
   btnGhost: { paddingHorizontal: 18, paddingVertical: 11, borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.divider, backgroundColor: "transparent" },
+  errBox: { flexDirection: "row", gap: 8, alignItems: "center", backgroundColor: "#FEF2F2", padding: spacing.md, borderRadius: radii.md },
+  okBox: { flexDirection: "row", gap: 8, alignItems: "center", backgroundColor: "#E8F6EB", padding: spacing.md, borderRadius: radii.md },
+  saldoBox: { marginTop: 14, padding: 14, backgroundColor: colors.bg, borderRadius: radii.md, borderWidth: 1, borderColor: colors.divider, gap: 4 },
+  saldoTotal: { fontSize: fontSize.body, color: colors.textPrimary, fontWeight: "700" },
+  refreshBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.primary, backgroundColor: colors.primaryLight },
+  movHead: { backgroundColor: colors.primaryLight, borderRadius: radii.sm },
+  movRow: { flexDirection: "row", paddingVertical: 8, paddingHorizontal: 8, borderBottomWidth: 1, borderColor: colors.divider, alignItems: "center" },
+  movCell: { color: colors.textPrimary, paddingHorizontal: 6 },
+  movCellHead: { color: colors.textSecondary, fontWeight: "800", fontSize: 11, textTransform: "uppercase" },
 });

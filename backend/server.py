@@ -18,7 +18,7 @@ from typing import Any, Optional
 
 import jwt
 import httpx
-from fastapi import FastAPI, APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import FastAPI, APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -941,8 +941,10 @@ async def admin_pdv_create(entity: str, payload: dict, _: dict = Depends(require
         raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
     # Permite enviar tabela de preço junto ao produto (payload._preco)
     preco_payload = None
+    estoque_qty = None  # qtd inicial via inventário
     if entity == "produtos" and isinstance(payload, dict):
         preco_payload = payload.pop("_preco", None)
+        estoque_qty = payload.pop("_estoque_inicial", None)
     try:
         res = await pdv_post(paths[entity], payload)
     except httpx.HTTPStatusError as e:
@@ -957,6 +959,24 @@ async def admin_pdv_create(entity: str, payload: dict, _: dict = Depends(require
             if _err:
                 warnings.append(f"tabela_preco: {_err}")
                 logger.warning("[admin] tabela_preco produto %s: %s", cod, _err)
+            # Estoque inicial via inventário (se informado)
+            if estoque_qty not in (None, "", 0, "0"):
+                try:
+                    qty = float(str(estoque_qty).replace(",", "."))
+                    if qty > 0:
+                        inv_payload = {
+                            "codFilial": _filial_default(),
+                            "obsHistorico": f"Estoque inicial - produto {cod}",
+                            "itens": [{"codProduto": int(cod), "quantidadeContada": qty}],
+                        }
+                        await pdv_post(PdvRoutes.estoque_inventario, inv_payload)
+                except (TypeError, ValueError):
+                    warnings.append("estoque_inicial: valor inválido")
+                except httpx.HTTPStatusError as e:
+                    warnings.append(f"estoque_inicial: PDV {e.response.status_code}")
+                    logger.warning("[admin] estoque inicial produto %s: %s", cod, e)
+                except Exception as e:
+                    warnings.append(f"estoque_inicial: {e}")
     _cache.clear()
     out = res or {"ok": True}
     if isinstance(out, dict) and warnings:
@@ -970,8 +990,10 @@ async def admin_pdv_update(entity: str, cod: str, payload: dict, _: dict = Depen
     if entity not in route_map:
         raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
     preco_payload = None
+    estoque_qty = None
     if entity == "produtos" and isinstance(payload, dict):
         preco_payload = payload.pop("_preco", None)
+        estoque_qty = payload.pop("_estoque_ajuste", None)
     try:
         res = await pdv_put(route_map[entity](cod), payload)
     except httpx.HTTPStatusError as e:
@@ -987,6 +1009,24 @@ async def admin_pdv_update(entity: str, cod: str, payload: dict, _: dict = Depen
             if _err:
                 warnings.append(f"tabela_preco: {_err}")
                 logger.warning("[admin] tabela_preco update %s: %s", cod, _err)
+            # Ajuste de estoque via inventário se informado (define o estoque atual contado)
+            if estoque_qty not in (None, ""):
+                try:
+                    qty = float(str(estoque_qty).replace(",", "."))
+                    if qty >= 0:
+                        inv_payload = {
+                            "codFilial": _filial_default(),
+                            "obsHistorico": f"Ajuste de estoque - produto {cod_int}",
+                            "itens": [{"codProduto": cod_int, "quantidadeContada": qty}],
+                        }
+                        await pdv_post(PdvRoutes.estoque_inventario, inv_payload)
+                except (TypeError, ValueError):
+                    warnings.append("estoque_ajuste: valor inválido")
+                except httpx.HTTPStatusError as e:
+                    warnings.append(f"estoque_ajuste: PDV {e.response.status_code}")
+                    logger.warning("[admin] estoque ajuste produto %s: %s", cod, e)
+                except Exception as e:
+                    warnings.append(f"estoque_ajuste: {e}")
     _cache.clear()
     out = res or {"ok": True}
     if isinstance(out, dict) and warnings:
@@ -1171,8 +1211,24 @@ async def admin_estoque_op(op: str, payload: dict, _: dict = Depends(require_adm
     try:
         res = await pdv_post(route, payload)
     except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
-    # log local opcional
+        msg = e.response.text or ""
+        # Salva tentativa falhada também para rastreio
+        await db.estoque_movs.insert_one({
+            "id": str(uuid.uuid4()),
+            "op": op,
+            "payload": payload,
+            "result": None,
+            "error": f"PDV {e.response.status_code}: {msg[:500]}",
+            "created_at": now_iso(),
+        })
+        # Mensagem amigável quando PDV retorna erro interno opaco
+        if e.response.status_code >= 500 and "erro interno" in msg.lower():
+            raise HTTPException(
+                status_code=502,
+                detail="O PDV LEGAL retornou erro interno (500). Verifique se o estoque do produto, o fornecedor e a classificação estão configurados corretamente no PDV, ou tente novamente em alguns minutos."
+            )
+        raise HTTPException(status_code=e.response.status_code, detail=msg)
+    # log local em sucesso
     await db.estoque_movs.insert_one({
         "id": str(uuid.uuid4()),
         "op": op,
@@ -1190,6 +1246,14 @@ async def admin_estoque_saldo(cod_produto: str, _: dict = Depends(require_admin)
     except httpx.HTTPStatusError as e:
         raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
     return body or {"data": []}
+
+
+@admin.get("/estoque/movimentacoes")
+async def admin_estoque_movs(limit: int = 50, _: dict = Depends(require_admin)):
+    """Histórico local de movimentações gravadas via app (tentativas com sucesso ou falha)."""
+    n = max(1, min(int(limit or 50), 200))
+    docs = await db.estoque_movs.find({}, {"_id": 0}).sort("created_at", -1).to_list(n)
+    return {"data": docs, "total": len(docs)}
 
 
 @admin.get("/auxiliares/cfop")
@@ -1296,6 +1360,24 @@ async def admin_xml_parse(body: XmlUpload, _: dict = Depends(require_admin)):
         except Exception:
             pass
 
+        # Procura fornecedor pelo CNPJ do emitente
+        try:
+            cnpj_emit = only_digits(parsed.get("header", {}).get("cnpj_emit") or "")
+            if cnpj_emit:
+                fornecedores = await pdv_get_all(PdvRoutes.fornecedor)
+                match_f = None
+                for f in fornecedores:
+                    if only_digits(str(f.get("cpfCnpj") or "")) == cnpj_emit:
+                        match_f = f
+                        break
+                parsed.setdefault("header", {})["fornecedor_match"] = {
+                    "found": bool(match_f),
+                    "codigo": str(match_f.get("codigo")) if match_f else None,
+                    "nome": str(match_f.get("nome") or match_f.get("razaoSocial") or "") if match_f else None,
+                }
+        except Exception as e:
+            logger.warning("[xml parse] busca fornecedor: %s", e)
+
     return parsed
 
 
@@ -1303,13 +1385,18 @@ async def admin_xml_parse(body: XmlUpload, _: dict = Depends(require_admin)):
 async def admin_xml_save(body: dict, _: dict = Depends(require_admin)):
     """Salva um recebimento parseado para conferência posterior."""
     parsed = body.get("parsed") or {}
+    header = parsed.get("header", {}) or {}
     recv = {
         "id": str(uuid.uuid4()),
-        "chave_nfe": parsed.get("header", {}).get("chave"),
-        "numero": parsed.get("header", {}).get("numero"),
-        "nome_emit": parsed.get("header", {}).get("nome_emit"),
-        "cnpj_emit": parsed.get("header", {}).get("cnpj_emit"),
-        "valor_total": parsed.get("header", {}).get("valor_total"),
+        "chave_nfe": header.get("chave"),
+        "numero": header.get("numero"),
+        "nome_emit": header.get("nome_emit"),
+        "cnpj_emit": header.get("cnpj_emit"),
+        "ie_emit": header.get("ie_emit"),
+        "fantasia_emit": header.get("fantasia_emit"),
+        "endereco_emit": header.get("endereco_emit") or {},
+        "fornecedor_match": header.get("fornecedor_match") or {},
+        "valor_total": header.get("valor_total"),
         "itens": parsed.get("itens", []),
         "status": "aguardando_conferencia",
         "created_at": now_iso(),
@@ -1318,6 +1405,77 @@ async def admin_xml_save(body: dict, _: dict = Depends(require_admin)):
     await db.recebimentos.insert_one(recv)
     recv.pop("_id", None)
     return recv
+
+
+@admin.post("/recebimento/{recv_id}/fornecedor-from-xml")
+async def admin_recv_create_fornecedor(recv_id: str, body: dict = Body(default={}), _: dict = Depends(require_admin)):
+    """Cria fornecedor no PDV LEGAL a partir dos dados do XML da NF-e.
+
+    Se já existir pelo CNPJ, retorna o existente. Se criar, atualiza o recv com codFornecedor.
+    Pode receber overrides em body (campos editados pelo usuário antes de confirmar).
+    """
+    if not config.pdv_configured:
+        raise HTTPException(status_code=400, detail="PDV LEGAL não configurado")
+    recv = await db.recebimentos.find_one({"id": recv_id}, {"_id": 0})
+    if not recv:
+        raise HTTPException(status_code=404, detail="Recebimento não encontrado")
+    cnpj_emit = only_digits(recv.get("cnpj_emit") or "")
+    if not cnpj_emit:
+        raise HTTPException(status_code=400, detail="XML sem CNPJ do emitente")
+
+    # 1) Checa se já existe
+    try:
+        fornecedores = await pdv_get_all(PdvRoutes.fornecedor)
+        for f in fornecedores:
+            if only_digits(str(f.get("cpfCnpj") or "")) == cnpj_emit:
+                cod = f.get("codigo")
+                await db.recebimentos.update_one(
+                    {"id": recv_id},
+                    {"$set": {"fornecedor_match": {"found": True, "codigo": str(cod), "nome": f.get("nome") or f.get("razaoSocial")}}},
+                )
+                return {"already_exists": True, "codigo": cod, "fornecedor": f}
+    except Exception as e:
+        logger.warning("[fornecedor-from-xml] lista falhou: %s", e)
+
+    # 2) Monta payload a partir do XML + overrides
+    ender = recv.get("endereco_emit") or {}
+    overrides = body or {}
+    payload = {
+        "nome": overrides.get("nome") or recv.get("fantasia_emit") or recv.get("nome_emit") or "",
+        "razaoSocial": overrides.get("razaoSocial") or recv.get("nome_emit") or "",
+        "cpfCnpj": cnpj_emit,
+        "rg": overrides.get("rg") or recv.get("ie_emit") or "",
+        "cep": overrides.get("cep") or only_digits(ender.get("cep") or ""),
+        "endereco": overrides.get("endereco") or ender.get("logradouro") or "",
+        "numeroEndereco": overrides.get("numeroEndereco") or ender.get("numero") or "",
+        "complemento": overrides.get("complemento") or ender.get("complemento") or "",
+        "bairro": overrides.get("bairro") or ender.get("bairro") or "",
+        "cidade": overrides.get("cidade") or ender.get("municipio") or "",
+        "estado": overrides.get("estado") or ender.get("uf") or "",
+        "telefone": overrides.get("telefone") or ender.get("telefone") or "",
+    }
+    try:
+        cod_mun = int(ender.get("cod_municipio") or 0) if ender.get("cod_municipio") else 0
+        if cod_mun:
+            payload["codMunicipio"] = cod_mun
+    except (TypeError, ValueError):
+        pass
+
+    # remove vazios
+    payload = {k: v for k, v in payload.items() if v not in (None, "")}
+
+    try:
+        created = await pdv_post(PdvRoutes.fornecedor, payload)
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(status_code=502, detail=f"PDV {e.response.status_code}: {e.response.text[:400]}")
+
+    cod = created.get("codigo") if isinstance(created, dict) else None
+    nome_created = created.get("nome") if isinstance(created, dict) else payload.get("nome")
+    await db.recebimentos.update_one(
+        {"id": recv_id},
+        {"$set": {"fornecedor_match": {"found": True, "codigo": str(cod) if cod else None, "nome": nome_created}}},
+    )
+    return {"already_exists": False, "codigo": cod, "fornecedor": created}
 
 
 @admin.get("/recebimento")

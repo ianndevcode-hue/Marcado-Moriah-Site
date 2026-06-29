@@ -96,6 +96,9 @@ export const adminApi = {
   async estoqueSaldo(codProduto: string | number) {
     return adminRequest<any>(`/admin/estoque/saldo/${codProduto}`);
   },
+  async estoqueMovs(limit = 50) {
+    return adminRequest<{ data: any[]; total: number }>(`/admin/estoque/movimentacoes?limit=${limit}`);
+  },
   // ---- Cotações ----
   async cotacaoAplicarVencedor(cotId: string, body: any) {
     return adminRequest<any>(`/admin/cotacoes/${cotId}/aplicar-vencedor`, { method: "POST", body: JSON.stringify(body) });

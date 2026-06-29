@@ -5,7 +5,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
 import { adminApi } from "@/src/admin-api";
 
-export type FieldType = "text" | "textarea" | "number" | "int" | "money" | "bool" | "select" | "entity-select" | "image" | "color";
+export type FieldType = "text" | "textarea" | "number" | "int" | "money" | "bool" | "select" | "entity-select" | "image" | "color" | "cnpj" | "cep" | "phone";
 
 export type Field = {
   key: string;             // dot path e.g. "_preco.valor" ou "descricaoCupom"
@@ -25,6 +25,15 @@ export type Field = {
   width?: number;          // em %
   group?: string;          // título do grupo (seção)
   helper?: string;
+  /** Para cep: mapa de campos para autopreencher após buscar ViaCEP */
+  cepAutoFill?: {
+    endereco?: string;     // ex: "endereco"
+    bairro?: string;
+    cidade?: string;
+    estado?: string;
+    complemento?: string;
+    codMunicipio?: string;
+  };
 };
 
 export type EntitySchema = {
@@ -148,7 +157,18 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
                   <Text style={styles.sectionTitle}>{gn}</Text>
                   <View style={styles.fieldsGrid}>
                     {groups[gn].map((f) => (
-                      <FieldInput key={f.key} field={f} value={getPath(form, f.key)} onChange={(v) => updateField(f.key, v)} isMobile={isMobile} />
+                      <FieldInput
+                        key={f.key}
+                        field={f}
+                        value={getPath(form, f.key)}
+                        onChange={(v) => updateField(f.key, v)}
+                        onAutoFill={(patch) => setForm((prev: any) => {
+                          let next = prev;
+                          Object.entries(patch).forEach(([k, v]) => { next = setPath(next, k, v); });
+                          return next;
+                        })}
+                        isMobile={isMobile}
+                      />
                     ))}
                   </View>
                 </View>
@@ -185,7 +205,7 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
   );
 }
 
-function EntitySelect({ field, value, onChange }: { field: Field; value: any; onChange: (v: any) => void }) {
+export function EntitySelect({ field, value, onChange }: { field: Field; value: any; onChange: (v: any) => void }) {
   const ref = field.entityRef!;
   const valueKey = ref.valueKey || "codigo";
   const labelKey = ref.labelKey || "nome";
@@ -284,7 +304,7 @@ function EntitySelect({ field, value, onChange }: { field: Field; value: any; on
   );
 }
 
-function FieldInput({ field, value, onChange, isMobile = false }: { field: Field; value: any; onChange: (v: any) => void; isMobile?: boolean }) {
+function FieldInput({ field, value, onChange, onAutoFill, isMobile = false }: { field: Field; value: any; onChange: (v: any) => void; onAutoFill?: (patch: Record<string, any>) => void; isMobile?: boolean }) {
   const w = isMobile ? "100%" : (field.width ? `${field.width}%` : (field.type === "textarea" || field.type === "image" ? "100%" : "48%"));
   if (field.type === "bool") {
     return (
@@ -407,6 +427,15 @@ function FieldInput({ field, value, onChange, isMobile = false }: { field: Field
       </View>
     );
   }
+  if (field.type === "cnpj") {
+    return <CnpjField field={field} value={value} onChange={onChange} w={w} />;
+  }
+  if (field.type === "cep") {
+    return <CepField field={field} value={value} onChange={onChange} onAutoFill={onAutoFill} w={w} />;
+  }
+  if (field.type === "phone") {
+    return <PhoneField field={field} value={value} onChange={onChange} w={w} />;
+  }
   if (field.type === "textarea") {
     return (
       <View style={[styles.fieldWrap, { width: w as any }]}>
@@ -427,6 +456,9 @@ function FieldInput({ field, value, onChange, isMobile = false }: { field: Field
   }
   // text/number/int/money
   const isNumeric = field.type === "number" || field.type === "int" || field.type === "money";
+  if (isNumeric) {
+    return <NumericField field={field} value={value} onChange={onChange} w={w} />;
+  }
   return (
     <View style={[styles.fieldWrap, { width: w as any }]}>
       <Text style={styles.label}>{field.label}{field.required ? " *" : ""}</Text>
@@ -434,21 +466,242 @@ function FieldInput({ field, value, onChange, isMobile = false }: { field: Field
         testID={`field-${field.key}`}
         value={value === undefined || value === null ? "" : String(value)}
         onChangeText={(t) => {
-          if (field.type === "int") {
-            const n = parseInt(t.replace(/[^0-9-]/g, ""), 10);
-            onChange(isNaN(n) ? 0 : n);
-          } else if (isNumeric) {
-            const cleaned = t.replace(/[^0-9.,-]/g, "").replace(",", ".");
-            const n = parseFloat(cleaned);
-            onChange(isNaN(n) ? 0 : n);
-          } else {
-            onChange(t);
-          }
+          onChange(t);
         }}
         placeholder={field.placeholder}
         placeholderTextColor={colors.textHint}
-        keyboardType={isNumeric ? "decimal-pad" : "default"}
+        keyboardType="default"
         style={styles.input}
+      />
+      {field.helper ? <Text style={styles.helper}>{field.helper}</Text> : null}
+    </View>
+  );
+}
+
+// ---------- Mask helpers + CNPJ/CEP/Phone fields ----------
+function maskCpfCnpj(v: string): string {
+  const d = (v || "").replace(/\D/g, "").slice(0, 14);
+  if (d.length <= 11) {
+    // CPF: 000.000.000-00
+    return d
+      .replace(/^(\d{3})(\d)/, "$1.$2")
+      .replace(/^(\d{3})\.(\d{3})(\d)/, "$1.$2.$3")
+      .replace(/\.(\d{3})(\d)/, ".$1-$2");
+  }
+  // CNPJ: 00.000.000/0000-00
+  return d
+    .replace(/^(\d{2})(\d)/, "$1.$2")
+    .replace(/^(\d{2})\.(\d{3})(\d)/, "$1.$2.$3")
+    .replace(/\.(\d{3})(\d)/, ".$1/$2")
+    .replace(/(\d{4})(\d)/, "$1-$2");
+}
+
+function isValidCnpj(cnpj: string): boolean {
+  const d = (cnpj || "").replace(/\D/g, "");
+  if (d.length !== 14 || /^(\d)\1+$/.test(d)) return false;
+  const calc = (slice: string, weights: number[]) => {
+    const sum = slice.split("").reduce((a, c, i) => a + parseInt(c, 10) * weights[i], 0);
+    const m = sum % 11;
+    return m < 2 ? 0 : 11 - m;
+  };
+  const w1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+  const w2 = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+  return calc(d.slice(0, 12), w1) === parseInt(d[12], 10) && calc(d.slice(0, 13), w2) === parseInt(d[13], 10);
+}
+
+function isValidCpf(cpf: string): boolean {
+  const d = (cpf || "").replace(/\D/g, "");
+  if (d.length !== 11 || /^(\d)\1+$/.test(d)) return false;
+  const calc = (slice: string) => {
+    let sum = 0;
+    for (let i = 0; i < slice.length; i++) sum += parseInt(slice[i], 10) * (slice.length + 1 - i);
+    const m = (sum * 10) % 11;
+    return m === 10 ? 0 : m;
+  };
+  return calc(d.slice(0, 9)) === parseInt(d[9], 10) && calc(d.slice(0, 10)) === parseInt(d[10], 10);
+}
+
+function maskCep(v: string): string {
+  const d = (v || "").replace(/\D/g, "").slice(0, 8);
+  return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
+}
+
+function maskPhone(v: string): string {
+  const d = (v || "").replace(/\D/g, "").slice(0, 11);
+  if (d.length <= 10) {
+    return d
+      .replace(/^(\d{2})(\d)/, "($1) $2")
+      .replace(/(\d{4})(\d)/, "$1-$2");
+  }
+  return d
+    .replace(/^(\d{2})(\d)/, "($1) $2")
+    .replace(/(\d{5})(\d)/, "$1-$2");
+}
+
+function NumericField({ field, value, onChange, w }: { field: Field; value: any; onChange: (v: any) => void; w: any }) {
+  // Mantém o texto digitado pelo usuário (com vírgula ou ponto) até o blur, onde converte para número.
+  const initText = value === undefined || value === null || value === 0 || value === ""
+    ? ""
+    : (field.type === "int" ? String(Math.trunc(Number(value) || 0)) : String(value).replace(".", ","));
+  const [text, setText] = useState<string>(initText);
+
+  useEffect(() => {
+    // sincroniza quando valor externo mudar e não estiver sendo editado
+    const cur = value === undefined || value === null || value === 0 || value === ""
+      ? ""
+      : (field.type === "int" ? String(Math.trunc(Number(value) || 0)) : String(value).replace(".", ","));
+    setText(cur);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+
+  const handleChange = (t: string) => {
+    // permite dígitos, vírgula, ponto e sinal de menos para number/money; só dígitos+sinal para int
+    let cleaned = field.type === "int"
+      ? t.replace(/[^\d-]/g, "")
+      : t.replace(/[^\d.,-]/g, "");
+    setText(cleaned);
+    // Atualiza o form em tempo real (em número), aceitando vírgula como separador decimal
+    if (field.type === "int") {
+      const n = parseInt(cleaned, 10);
+      onChange(isNaN(n) ? 0 : n);
+    } else {
+      // Normaliza: se tem vírgula e ponto, mantém apenas a última como decimal
+      const normalized = cleaned.replace(/\.(?=.*[.,])/g, "").replace(/,/g, ".");
+      const n = parseFloat(normalized);
+      onChange(isNaN(n) ? 0 : n);
+    }
+  };
+
+  return (
+    <View style={[styles.fieldWrap, { width: w as any }]}>
+      <Text style={styles.label}>{field.label}{field.required ? " *" : ""}</Text>
+      <TextInput
+        testID={`field-${field.key}`}
+        value={text}
+        onChangeText={handleChange}
+        placeholder={field.placeholder || (field.type === "money" ? "0,00" : "0")}
+        placeholderTextColor={colors.textHint}
+        keyboardType="decimal-pad"
+        style={styles.input}
+      />
+      {field.helper ? <Text style={styles.helper}>{field.helper}</Text> : null}
+    </View>
+  );
+}
+
+function CnpjField({ field, value, onChange, w }: { field: Field; value: any; onChange: (v: any) => void; w: any }) {
+  const masked = maskCpfCnpj(String(value ?? ""));
+  const digits = (value || "").replace(/\D/g, "");
+  const isCpf = digits.length <= 11 && digits.length > 0;
+  const isCnpj = digits.length === 14;
+  const valid = (isCnpj && isValidCnpj(digits)) || (digits.length === 11 && isValidCpf(digits));
+  const showInvalid = digits.length >= 11 && !valid;
+  return (
+    <View style={[styles.fieldWrap, { width: w }]}>
+      <Text style={styles.label}>{field.label}{field.required ? " *" : ""}</Text>
+      <TextInput
+        testID={`field-${field.key}`}
+        value={masked}
+        onChangeText={(t) => onChange(t.replace(/\D/g, ""))}
+        placeholder={field.placeholder || "00.000.000/0000-00"}
+        placeholderTextColor={colors.textHint}
+        keyboardType="numeric"
+        style={[styles.input, showInvalid && { borderColor: colors.savings, borderWidth: 1.5 }]}
+        maxLength={18}
+      />
+      {showInvalid ? (
+        <Text style={[styles.helper, { color: colors.savings }]}>
+          {isCpf ? "CPF inválido" : "CNPJ inválido"}
+        </Text>
+      ) : digits.length === 14 && valid ? (
+        <Text style={[styles.helper, { color: colors.success }]}>✓ CNPJ válido</Text>
+      ) : field.helper ? (
+        <Text style={styles.helper}>{field.helper}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+function CepField({ field, value, onChange, onAutoFill, w }: { field: Field; value: any; onChange: (v: any) => void; onAutoFill?: (p: Record<string, any>) => void; w: any }) {
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const masked = maskCep(String(value ?? ""));
+  const digits = (value || "").replace(/\D/g, "");
+
+  const fetchCep = async (cep: string) => {
+    const cleaned = cep.replace(/\D/g, "");
+    if (cleaned.length !== 8 || !onAutoFill || !field.cepAutoFill) return;
+    setErr(null);
+    setLoading(true);
+    try {
+      const r = await fetch(`https://viacep.com.br/ws/${cleaned}/json/`);
+      const j = await r.json();
+      if (j.erro) {
+        setErr("CEP não encontrado");
+        return;
+      }
+      const map = field.cepAutoFill;
+      const patch: Record<string, any> = {};
+      if (map.endereco && j.logradouro) patch[map.endereco] = j.logradouro;
+      if (map.bairro && j.bairro) patch[map.bairro] = j.bairro;
+      if (map.cidade && j.localidade) patch[map.cidade] = j.localidade;
+      if (map.estado && j.uf) patch[map.estado] = j.uf;
+      if (map.complemento && j.complemento) patch[map.complemento] = j.complemento;
+      if (map.codMunicipio && j.ibge) patch[map.codMunicipio] = parseInt(j.ibge, 10);
+      onAutoFill(patch);
+    } catch (e) {
+      setErr("Falha ao consultar CEP");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <View style={[styles.fieldWrap, { width: w }]}>
+      <Text style={styles.label}>{field.label}{field.required ? " *" : ""}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <TextInput
+          testID={`field-${field.key}`}
+          value={masked}
+          onChangeText={(t) => {
+            const d = t.replace(/\D/g, "");
+            onChange(d);
+            if (d.length === 8) fetchCep(d);
+          }}
+          onBlur={() => digits.length === 8 && fetchCep(digits)}
+          placeholder={field.placeholder || "00000-000"}
+          placeholderTextColor={colors.textHint}
+          keyboardType="numeric"
+          style={[styles.input, { flex: 1 }]}
+          maxLength={9}
+        />
+        {loading ? <ActivityIndicator color={colors.primary} /> : null}
+      </View>
+      {err ? (
+        <Text style={[styles.helper, { color: colors.savings }]}>{err}</Text>
+      ) : field.helper ? (
+        <Text style={styles.helper}>{field.helper}</Text>
+      ) : (
+        <Text style={styles.helper}>Digite o CEP para preencher endereço automaticamente</Text>
+      )}
+    </View>
+  );
+}
+
+function PhoneField({ field, value, onChange, w }: { field: Field; value: any; onChange: (v: any) => void; w: any }) {
+  const masked = maskPhone(String(value ?? ""));
+  return (
+    <View style={[styles.fieldWrap, { width: w }]}>
+      <Text style={styles.label}>{field.label}{field.required ? " *" : ""}</Text>
+      <TextInput
+        testID={`field-${field.key}`}
+        value={masked}
+        onChangeText={(t) => onChange(t.replace(/\D/g, ""))}
+        placeholder={field.placeholder || "(00) 00000-0000"}
+        placeholderTextColor={colors.textHint}
+        keyboardType="phone-pad"
+        style={styles.input}
+        maxLength={15}
       />
       {field.helper ? <Text style={styles.helper}>{field.helper}</Text> : null}
     </View>

@@ -7,6 +7,7 @@ import { getAdminToken } from "@/src/admin-api";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
 import { formatBRL, API_BASE } from "@/src/api";
 import { CadastrarProdutoModal } from "@/src/cadastrar-produto-modal";
+import { CadastrarFornecedorModal } from "@/src/cadastrar-fornecedor-modal";
 
 type Step = "upload" | "review" | "decisoes" | "blind" | "compare";
 
@@ -46,6 +47,7 @@ export default function AdminRecebimento() {
   const [relatorio, setRelatorio] = useState<any>(null);
   const [decisoes, setDecisoes] = useState<Record<string, Decisao>>({});
   const [cadastrarItem, setCadastrarItem] = useState<any | null>(null);
+  const [cadastrarFornecedor, setCadastrarFornecedor] = useState<boolean>(false);
 
   // Itens que precisam de decisão (qty > 1 OR detectado como fardo OR duvida)
   const itensComDecisao = useMemo(() => {
@@ -299,6 +301,39 @@ export default function AdminRecebimento() {
               <Text style={[styles.v, { color: colors.primaryDark, fontWeight: "800" }]}>{formatBRL(parsed.header.valor_total)}</Text>
             </View>
           </View>
+
+          {/* Banner Fornecedor */}
+          {parsed.header?.fornecedor_match?.found ? (
+            <View style={styles.okBanner}>
+              <Ionicons name="checkmark-circle" size={20} color={colors.success} />
+              <Text style={{ flex: 1, color: colors.textPrimary, fontWeight: "600" }}>
+                Fornecedor já cadastrado no PDV (cód {parsed.header.fornecedor_match.codigo}
+                {parsed.header.fornecedor_match.nome ? ` · ${parsed.header.fornecedor_match.nome}` : ""})
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.warnBannerOrange}>
+              <Ionicons name="warning" size={20} color={colors.savings} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.textPrimary, fontWeight: "700" }}>
+                  Fornecedor não está cadastrado no PDV
+                </Text>
+                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }}>
+                  Cadastre agora para vincular esta NF-e e as próximas automaticamente.
+                </Text>
+              </View>
+              {recvId ? (
+                <Pressable
+                  testID="cadastrar-fornecedor-banner-btn"
+                  onPress={() => setCadastrarFornecedor(true)}
+                  style={styles.bannerBtn}
+                >
+                  <Ionicons name="add-circle" size={16} color="#fff" />
+                  <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13 }}>Cadastrar no PDV</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          )}
 
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Itens ({parsed.itens.length})</Text>
@@ -652,6 +687,26 @@ export default function AdminRecebimento() {
         </View>
       )}
 
+      {/* Modal cadastrar fornecedor no PDV via XML */}
+      {cadastrarFornecedor && recvId && parsed?.header ? (
+        <CadastrarFornecedorModal
+          open={cadastrarFornecedor}
+          onClose={() => setCadastrarFornecedor(false)}
+          recvId={recvId}
+          header={parsed.header}
+          onSaved={(codigo, nome) => {
+            setParsed((prev: any) => prev ? {
+              ...prev,
+              header: {
+                ...prev.header,
+                fornecedor_match: { found: true, codigo: String(codigo), nome },
+              },
+            } : prev);
+            setCadastrarFornecedor(false);
+          }}
+        />
+      ) : null}
+
       {/* Modal cadastrar produto no PDV */}
       {cadastrarItem && recvId ? (
         <CadastrarProdutoModal
@@ -724,6 +779,9 @@ const styles = StyleSheet.create({
   input: { backgroundColor: colors.white, borderRadius: radii.md, borderWidth: 1, borderColor: colors.divider, paddingHorizontal: 12, paddingVertical: 10 },
 
   warnBanner: { flexDirection: "row", gap: 10, alignItems: "center", backgroundColor: "#FEF7E0", padding: spacing.md, borderRadius: radii.md, borderLeftWidth: 4, borderLeftColor: colors.accent },
+  warnBannerOrange: { flexDirection: "row", gap: 10, alignItems: "center", backgroundColor: "#FEF2F2", padding: spacing.md, borderRadius: radii.md, borderLeftWidth: 4, borderLeftColor: colors.savings, flexWrap: "wrap" },
+  okBanner: { flexDirection: "row", gap: 10, alignItems: "center", backgroundColor: "#E8F6EB", padding: spacing.md, borderRadius: radii.md, borderLeftWidth: 4, borderLeftColor: colors.success },
+  bannerBtn: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: colors.primary, paddingHorizontal: 14, paddingVertical: 9, borderRadius: radii.pill },
   errBox: { flexDirection: "row", gap: 8, alignItems: "center", backgroundColor: "#FEF2F2", padding: spacing.md, borderRadius: radii.md, marginBottom: spacing.md },
 
   // Decisões individual/conjunto
