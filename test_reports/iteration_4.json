@@ -1,0 +1,44 @@
+{
+  "summary": "Iteração 4 testing: backend OK (movimentacoes, produto+_preco+_estoque_inicial), MAS 2 BUGS CRÍTICOS encontrados — (1) Auto-cálculo do preço de venda: fórmula correta (c*(1+m/100)) mas dispara prematuramente a cada keystroke; ao digitar '50' no markup, primeiro vê '5' e calcula valor=10*1.05=10,5; depois quando markup vira '50' a check `!valor || Number(valor)===0` falha porque valor=10,5 já está setado, então NÃO recalcula. Resultado: usuário digita custo=10 markup=50 e vê preço de venda='10,5' em vez de '15'. Mesmo padrão repete com 12,99/30%. (2) Backend retorna 502 JSON com mensagem amigável pt-BR localmente (verificado via curl em localhost:8001) MAS o proxy/ingress público (preview.emergentagent.com) substitui qualquer resposta 502 por uma página HTML genérica 'Cloudflare 502 Bad Gateway' — frontend nunca recebe a mensagem amigável.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/admin/estoque/{op}", "issue": "Backend retorna HTTPException(status_code=502) JSON com detail pt-BR corretamente em chamadas locais, MAS o proxy de preview (Cloudflare/Emergent ingress) intercepta status 5xx e substitui o body JSON por uma página HTML 'Cloudflare 502 Bad Gateway'. Como o frontend chama via REACT_APP_BACKEND_URL (público), o usuário NUNCA vê a mensagem amigável em pt-BR — só HTML cru. Confirmado: localhost:8001 → JSON pt-BR (Content-Type: application/json). preview URL → HTML CF (Content-Type: text/html). Fix: usar 4xx (ex: 409 Conflict / 422 / 400) ou 200 com {ok:false, error:'...'} no /app/backend/server.py linha 1226.", "priority": "CRITICAL"}
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "EntityForm auto-cálculo preço de venda (/admin/produtos Novo)", "issue": "BUG LÓGICO: ao digitar markup '50' caractere por caractere, o useEffect em entity-form.tsx:106-124 dispara após cada keystroke. Quando o usuário ainda digitou apenas '5', valor é calculado como 10*1.05=10,5 e setado. Quando markup completa '50', a guarda `(!valor || Number(valor) === 0)` em linha 110 falha (valor=10,5 ≠ 0), então NÃO recalcula. Resultado: input mostra Preço de Venda='10,5' com custo=10 e markup=50 (esperado 15). Verificado também com 12,99/30 → 16,89 esperado, mas continua em '10,5'. Solução sugerida: rastrear se valor foi 'autoCalculado' via flag em state (useRef) e permitir sobrescrever sempre que autoCalculado=true; só bloquear quando usuário editou _preco.valor manualmente. Alternativa: usar onBlur do markup field em vez de onChange.", "selector": "[data-testid=\"field-_preco.valor\"]", "priority": "CRITICAL"}
+    ],
+    "integration_issues": [
+      {"flow": "PDV erro → frontend friendly message", "issue": "Frontend recebe HTML do Cloudflare em vez de JSON {detail:'O PDV LEGAL retornou erro interno...'} (vide backend issue acima). Modal vai mostrar 'JSON parse error' ou similar — não a mensagem em pt-BR pretendida.", "affected_selectors": ["modal estoque entrada/saida/devolucao/inventario"]}
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_estoque_movs_iter4.py",
+    "/app/test_reports/pytest/iter4_results.xml"
+  ],
+  "action_items": [
+    "[HIGH] Corrigir auto-cálculo do preço de venda em /app/frontend/src/entity-form.tsx ~linha 110: usar useRef/flag para diferenciar 'valor preenchido pelo usuário' vs 'valor auto-calculado'. Permitir recalcular sempre que origem foi auto. Recomendação: setar autoCalcRef.current=true quando setForm() é chamado pelo useEffect, e em onChange manual do field-_preco.valor zerar a flag. Outra opção mais simples: disparar o cálculo apenas no onBlur do markup field, não a cada keystroke.",
+    "[CRITICAL] Em /app/backend/server.py linha 1226 trocar status_code=502 por 400 (ou 409) — o proxy/ingress de preview intercepta TODOS os 5xx e substitui por HTML genérico de Cloudflare, fazendo a mensagem pt-BR amigável NUNCA chegar ao frontend. Aplicar a mesma correção em outros HTTPException(status_code=5xx) que carreguem mensagem para o usuário.",
+    "[INFO] Backend está armazenando corretamente as falhas em estoque_movs (campo error preenchido, result=null) e o GET /movimentacoes retorna {data, total} com _id excluído. OK.",
+    "[INFO] _estoque_inicial e _estoque_ajuste são corretamente extraídos do payload em admin_pdv_create/update; chamada de inventário a PDV é feita em try/except, gerando warning se falhar. OK."
+  ],
+  "critical_code_review_comments": [
+    "entity-form.tsx:106-124 useEffect de auto-cálculo: precisa de mecanismo para distinguir valor auto-calc vs valor digitado pelo usuário. A guarda atual gera comportamento errado durante a digitação incremental.",
+    "entity-form.tsx tem 761 linhas — perto do limite (>700). Considerar splittar NumericField, CnpjField, CepField, PhoneField, EntitySelect em arquivos separados em src/fields/.",
+    "server.py:1226 retorno 502 em rota admin/estoque/{op}: status 5xx é interceptado pelo ingress; usar 4xx ou 200+payload de erro estruturado para mensagens user-facing.",
+    "server.py:1216-1223 grava todas as tentativas falhas em estoque_movs — bom para auditoria mas pode crescer descontroladamente; considerar índice TTL ou paginação."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_estoque_movs_iter4.py (criado)"
+  ],
+  "success_rate": {"backend": "67% (2/3 — saida 502 não chega como JSON pt-BR via preview URL)", "frontend": "50% — NumericField preserva vírgula/ponto OK; auto-cálculo do preço de venda FALHA"},
+  "test_credentials": "admin@moriahmercado.com / Moriah@2026 — OK",
+  "seed_data_creation": "Produto TST_AUTO_PRC_<ts> criado e deletado (cleanup OK). 2 documentos em estoque_movs com error pelo teste de saida (op=saida com obsHistorico TEST_AUTO_*).",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Login admin via testIDs login-email/login-password/login-submit. /admin/produtos → click 'Novo' → modal abre com testIDs field-_preco.valorCusto, field-_preco.markup, field-_preco.valor, field-_estoque_inicial, field-_estoque_ajuste (todos presentes). NumericField PRESERVA vírgula e ponto enquanto digita (OK). Bug do auto-cálculo: fórmula c*(1+m/100) está certa, mas como dispara a cada keystroke, valor é setado prematuramente e o guard `!valor || Number(valor)===0` impede recálculo subsequente. Verificar fix testando: digitar custo=10 caractere por caractere → markup=50 caractere por caractere → preço deve mostrar 15,00 (ou 15). Repetir com custo='12,99' e markup='30' → preço=16,89. Bug do proxy 502 → HTML: testar via curl https público; localhost:8001 retorna JSON correto. Frontend rendering do erro precisa ser revalidado quando backend trocar para 4xx.",
+  "rca of the issue": "1) Auto-calc bug: useEffect dispara a cada mudança de valorCusto/markup. Durante digitação de '50' no markup, react renderiza após cada char ('5' → '50'). No primeiro render com '5', cond `(!valor || Number(valor) === 0)` passa, calcula 10*1.05=10.5 e setForm. No próximo render com '50', valor=10.5, cond falha, NÃO recalcula. Fix: usar useRef autoCalculated; permitir overwrite quando autoCalculated=true OU usar onBlur. 2) 502 proxy bug: Cloudflare/Emergent ingress tem custom error page para 5xx → substitui body. Solução: backend devolver 4xx (409/422) com {detail:'...'} ou 200 com {ok:false, error:'...'}; frontend mapear adequadamente."
+}

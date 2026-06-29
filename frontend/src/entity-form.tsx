@@ -98,6 +98,31 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
 
   const updateField = (key: string, val: any) => setForm((prev: any) => setPath(prev, key, val));
 
+  // Auto-cálculo do preço de venda quando valorCusto + markup mudam e o usuário deixou valor vazio.
+  // Vale apenas para o schema de produtos (que usa os campos _preco.valorCusto/markup/valor).
+  const valorCusto = getPath(form, "_preco.valorCusto");
+  const markup = getPath(form, "_preco.markup");
+  const valor = getPath(form, "_preco.valor");
+  useEffect(() => {
+    if (schema.entity !== "produtos") return;
+    const c = Number(valorCusto);
+    const m = Number(markup);
+    if (c > 0 && m >= 0 && (!valor || Number(valor) === 0)) {
+      const calc = Number((c * (1 + m / 100)).toFixed(2));
+      if (calc > 0) {
+        setForm((prev: any) => {
+          // Não sobrescreve se o usuário já tem um valor explícito
+          const existing = getPath(prev, "_preco.valor");
+          if (!existing || Number(existing) === 0) {
+            return setPath(prev, "_preco.valor", calc);
+          }
+          return prev;
+        });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valorCusto, markup, schema.entity]);
+
   async function handleSave() {
     setErr(null);
     // Valida required
