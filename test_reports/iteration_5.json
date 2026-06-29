@@ -1,0 +1,28 @@
+{
+  "summary": "Iteração 5 — RETESTE dos 2 fixes da iteration_4. AMBOS PASSARAM. (1) Auto-cálculo do preço de venda agora funciona com digitação caractere-por-caractere graças ao userEditedValorRef e ao lastEmittedRef no NumericField — cenários A (10×50%=15), B (12,99×30%=16,89) e C (override manual=20 + markup=60 mantém 20) todos OK. (2) Backend trocou status 502→400 em /api/admin/estoque/{op}; via REACT_APP_BACKEND_URL público (Cloudflare/preview), curl -i retorna HTTP/2 400 + Content-Type application/json + body {detail:'O PDV LEGAL retornou erro interno (500). Verifique se o estoque do produto, o fornecedor e a classificação estão configurados corretamente no PDV...'} — não mais HTML Cloudflare. Regressões verificadas no modal de estoque: EntitySelect produto é dropdown, campos Quantidade/Valor unitário são NumInput, tabela 'Últimas movimentações' visível com colunas DATA/OPERAÇÃO badge/observação/qty/status 'Erro' (vermelho). Login admin OK.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_estoque_movs_iter4.py"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "entity-form.tsx ainda tem 770 linhas — recomenda-se splittar NumericField, CnpjField, CepField, PhoneField, EntitySelect em src/fields/ para manter <700 linhas/arquivo (sugestão de qualidade, não bloqueante).",
+    "server.py grava todas as tentativas falhas em estoque_movs sem TTL — considerar índice TTL ou rotação de logs para evitar crescimento descontrolado."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (FIX #2 validado via curl preview URL: HTTP 400 + JSON pt-BR)", "frontend": "100% (FIX #1 cenários A/B/C todos OK; regressões NumericField/EntitySelect/tabela movs OK)"},
+  "test_credentials": "admin@moriahmercado.com / Moriah@2026 — OK",
+  "seed_data_creation": "2 documentos extras em estoque_movs com error (TEST_FIX_VALIDATION) gerados pelo curl de saída — não afetam UX.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Login: testIDs admin-login-email / admin-login-password / admin-login-submit. /admin/produtos→Novo: field-_preco.valorCusto, field-_preco.markup, field-_preco.valor (auto-calc). userEditedValorRef previne sobrescrita quando usuário tocou field-_preco.valor manualmente; reset no abrir do modal. /admin/estoque modal Saída: tem chip 'class-N' que pode interceptar cliques no EntitySelect — usar force=True ou clicar no centro do dropdown se precisar interagir programaticamente. Backend POST /api/admin/estoque/{op} retorna 400 (não mais 5xx) quando PDV devolve 'erro interno'.",
+  "rca of the issue": "Fix #1: userEditedValorRef.current (useRef) é zerado ao abrir modal e marcado true apenas quando updateField recebe key='_preco.valor' (edição manual) ou quando, ao carregar edição, _preco.valor já é >0. useEffect recalcula valor sempre que valorCusto/markup mudam e ref=false. NumericField usa lastEmittedRef para não atropelar texto do usuário quando pai re-emite mesmo valor. Fix #2: status code de 502 → 400 evita interceptação Cloudflare de respostas 5xx; mensagem amigável pt-BR agora chega como JSON ao frontend via URL pública. Ambos confirmados em ambiente público."
+}

@@ -1,5 +1,5 @@
 // Componente genérico de formulário CRUD: cria/edita registros do PDV LEGAL via /api/admin/pdv/{entity}
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, ActivityIndicator, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
@@ -76,14 +76,24 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  // Flag: usuário editou manualmente _preco.valor? Se sim, NÃO sobrescrever via auto-cálculo.
+  const userEditedValorRef = useRef<boolean>(false);
+
   useEffect(() => {
     if (!open) return;
     setErr(null);
+    userEditedValorRef.current = false; // reset ao abrir
     if (isEdit && recordCode != null) {
       setLoading(true);
       adminApi
         .get(schema.entity, String(recordCode))
-        .then((r) => setForm(r || {}))
+        .then((r) => {
+          setForm(r || {});
+          // Na edição, considera que o valor já existente foi "decidido" pelo usuário
+          if (Number(getPath(r || {}, "_preco.valor")) > 0) {
+            userEditedValorRef.current = true;
+          }
+        })
         .catch((e) => setErr(e?.message || "Falha ao carregar registro"))
         .finally(() => setLoading(false));
     } else {
@@ -96,29 +106,24 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
     }
   }, [open, recordCode, schema.entity]);
 
-  const updateField = (key: string, val: any) => setForm((prev: any) => setPath(prev, key, val));
+  const updateField = (key: string, val: any) => {
+    // Se o usuário tocar no campo _preco.valor manualmente, marca para não auto-sobrescrever.
+    if (key === "_preco.valor") userEditedValorRef.current = true;
+    setForm((prev: any) => setPath(prev, key, val));
+  };
 
-  // Auto-cálculo do preço de venda quando valorCusto + markup mudam e o usuário deixou valor vazio.
-  // Vale apenas para o schema de produtos (que usa os campos _preco.valorCusto/markup/valor).
+  // Auto-cálculo do preço de venda quando valorCusto + markup mudam.
+  // Continua recalculando enquanto o usuário NÃO tocar manualmente em _preco.valor.
   const valorCusto = getPath(form, "_preco.valorCusto");
   const markup = getPath(form, "_preco.markup");
-  const valor = getPath(form, "_preco.valor");
   useEffect(() => {
     if (schema.entity !== "produtos") return;
+    if (userEditedValorRef.current) return; // usuário já editou, não interfere
     const c = Number(valorCusto);
     const m = Number(markup);
-    if (c > 0 && m >= 0 && (!valor || Number(valor) === 0)) {
+    if (c > 0 && m >= 0) {
       const calc = Number((c * (1 + m / 100)).toFixed(2));
-      if (calc > 0) {
-        setForm((prev: any) => {
-          // Não sobrescreve se o usuário já tem um valor explícito
-          const existing = getPath(prev, "_preco.valor");
-          if (!existing || Number(existing) === 0) {
-            return setPath(prev, "_preco.valor", calc);
-          }
-          return prev;
-        });
-      }
+      setForm((prev: any) => setPath(prev, "_preco.valor", calc));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [valorCusto, markup, schema.entity]);
@@ -564,37 +569,41 @@ function maskPhone(v: string): string {
 }
 
 function NumericField({ field, value, onChange, w }: { field: Field; value: any; onChange: (v: any) => void; w: any }) {
-  // Mantém o texto digitado pelo usuário (com vírgula ou ponto) até o blur, onde converte para número.
-  const initText = value === undefined || value === null || value === 0 || value === ""
+  // Mantém o texto digitado pelo usuário (com vírgula ou ponto). Só sincroniza com `value`
+  // quando vier mudança EXTERNA (ex.: auto-cálculo do pai), nunca durante a digitação.
+  const fmtFromValue = (v: any) => v === undefined || v === null || v === 0 || v === ""
     ? ""
-    : (field.type === "int" ? String(Math.trunc(Number(value) || 0)) : String(value).replace(".", ","));
-  const [text, setText] = useState<string>(initText);
+    : (field.type === "int" ? String(Math.trunc(Number(v) || 0)) : String(v).replace(".", ","));
+
+  const [text, setText] = useState<string>(fmtFromValue(value));
+  // Última saída que esse componente emitiu p/ o pai — usado para detectar mudanças externas
+  const lastEmittedRef = useRef<number>(Number(value) || 0);
 
   useEffect(() => {
-    // sincroniza quando valor externo mudar e não estiver sendo editado
-    const cur = value === undefined || value === null || value === 0 || value === ""
-      ? ""
-      : (field.type === "int" ? String(Math.trunc(Number(value) || 0)) : String(value).replace(".", ","));
-    setText(cur);
+    // Se o `value` que veio do pai é igual ao último que emitimos, é eco do nosso onChange —
+    // não toca no texto pra não atropelar o que o usuário acabou de digitar.
+    if (Math.abs(Number(value || 0) - lastEmittedRef.current) < 0.0001) return;
+    lastEmittedRef.current = Number(value) || 0;
+    setText(fmtFromValue(value));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 
   const handleChange = (t: string) => {
-    // permite dígitos, vírgula, ponto e sinal de menos para number/money; só dígitos+sinal para int
     let cleaned = field.type === "int"
       ? t.replace(/[^\d-]/g, "")
       : t.replace(/[^\d.,-]/g, "");
     setText(cleaned);
-    // Atualiza o form em tempo real (em número), aceitando vírgula como separador decimal
+    let n: number;
     if (field.type === "int") {
-      const n = parseInt(cleaned, 10);
-      onChange(isNaN(n) ? 0 : n);
+      const p = parseInt(cleaned, 10);
+      n = isNaN(p) ? 0 : p;
     } else {
-      // Normaliza: se tem vírgula e ponto, mantém apenas a última como decimal
       const normalized = cleaned.replace(/\.(?=.*[.,])/g, "").replace(/,/g, ".");
-      const n = parseFloat(normalized);
-      onChange(isNaN(n) ? 0 : n);
+      const p = parseFloat(normalized);
+      n = isNaN(p) ? 0 : p;
     }
+    lastEmittedRef.current = n;
+    onChange(n);
   };
 
   return (

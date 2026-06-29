@@ -1221,10 +1221,11 @@ async def admin_estoque_op(op: str, payload: dict, _: dict = Depends(require_adm
             "error": f"PDV {e.response.status_code}: {msg[:500]}",
             "created_at": now_iso(),
         })
-        # Mensagem amigável quando PDV retorna erro interno opaco
+        # Mensagem amigável quando PDV retorna erro interno opaco.
+        # IMPORTANTE: usar 400 (não 502) — proxy/ingress de preview pode substituir 5xx por HTML.
         if e.response.status_code >= 500 and "erro interno" in msg.lower():
             raise HTTPException(
-                status_code=502,
+                status_code=400,
                 detail="O PDV LEGAL retornou erro interno (500). Verifique se o estoque do produto, o fornecedor e a classificação estão configurados corretamente no PDV, ou tente novamente em alguns minutos."
             )
         raise HTTPException(status_code=e.response.status_code, detail=msg)
