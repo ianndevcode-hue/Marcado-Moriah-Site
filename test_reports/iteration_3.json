@@ -1,0 +1,35 @@
+{
+  "summary": "Frontend-only testing do novo site público (/site) em desktop 1440x900 e mobile 390x844, e do admin mobile (login/dashboard/produtos/estoque). Site público funciona muito bem: catálogo real do PDV LEGAL (8 produtos) renderiza, categorias (12 chips de 16 totais) renderizam, navegação e CTAs scrollam corretamente, e form do Clube SUBMETE com sucesso (POST /api/web/club-signup retorna 200 e tela 'Você está no Clube!' aparece). Mobile drawer público funciona. Admin mobile funciona em dashboard/produtos/estoque (drawer, card layout, fullscreen modals), mas há 1 BUG CRÍTICO de responsividade: /admin/login NÃO está mobile-responsivo - o painel esquerdo (branding) ocupa ~60% da tela 390px e empurra o formulário 'Entrar' para uma coluna de ~140px onde o título 'Entrar' quebra letra-por-letra verticalmente.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "AdminLogin (/admin/login)", "issue": "Layout NÃO responsivo em mobile 390px. Painel branding esquerdo (verde com 'Painel Administrativo') fica side-by-side com o card de login, espremendo o form em ~140px - título 'Entrar' quebra letra-a-letra, inputs ficam minúsculos. Precisa stack vertical no mobile (md:flex-row, flex-col abaixo de md).", "selector": "/admin/login page root", "priority": "HIGH"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/site Categorias", "issues": ["Subtítulo diz '16 categorias disponíveis' mas o grid usa categories.slice(0,12) - mostra só 12. Sincronizar texto com count real (12) ou remover slice."]},
+      {"screen": "/site Nav (mobile drawer)", "issues": ["testID é 'drawer-inicio' (sem acento) mas o request menciona 'drawer-início'. Spec do request usa acento, código não. Funcionalmente OK; só atenção a alinhamento com docs."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "FIX HIGH: Tornar /admin/login responsivo - em viewports <768px, esconder painel branding esquerdo OU empilhar verticalmente (stack column). Atualmente o formulário fica espremido em uma coluna de ~140px com texto quebrando letra a letra.",
+    "MINOR: Em /site seção Categorias, sincronizar texto 'X categorias disponíveis' com o slice(0,12) ou remover o slice para mostrar todas as 16 categorias.",
+    "INFO: rota /login retorna 'Unmatched Route' (404) - esperado conforme review_request. Considerar criar rota /login pública (CPF do cliente) ou redirecionar /login → /site#clube. Botões nav-login e drawer-login apontam para /login."
+  ],
+  "critical_code_review_comments": [
+    "site.tsx tem 716 linhas (>700) - considerar splittar Hero/Categorias/Clube/Footer em componentes separados em /src/site/.",
+    "site.tsx linha 238: `categories.slice(0, 12)` inconsistente com texto 'X categorias disponíveis' na linha 235.",
+    "/admin/login.tsx precisa responsive breakpoints - atualmente usa flexDirection:row fixo sem detectar viewport (problema visual claro em mobile).",
+    "Em produção, testID `drawer-inicio` (sem acento) é coerente; revisar contrato de testIDs com a equipe de QA pq o spec da iteration usou `drawer-início` com acento.",
+    "Pressable WhatsApp/Instagram/Tel usam Linking.openURL diretamente - OK, mas falta tratamento de erro caso o esquema não esteja disponível em ambiente Web (no web, abre nova aba/janela)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (frontend only)", "frontend": "92% - 1 critical responsive issue em /admin/login; resto OK"},
+  "test_credentials": "admin@moriahmercado.com / Moriah@2026 (login funciona)",
+  "seed_data_creation": "1 lead criado via POST /api/web/club-signup com email test_<timestamp>@teste.com (TEST_USER Cliente, phone 14999998888). Visível em /admin/leads.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Site público em /site está completo e funcional (hero, ofertas com produtos reais do PDV, categorias, benefícios, clube signup com sucesso, depoimentos, sobre, footer, WhatsApp float). Mobile drawer público OK. Admin shell mobile OK (dashboard/produtos/estoque drawer, fullscreen modals). ÚNICO PROBLEMA: /admin/login NÃO responsivo (painel branding esquerdo espreme form em mobile). Confirmar fix em viewport 390x844. Test IDs reais: produtos = product-{id}, categorias = cat-{id}, drawer-inicio (sem acento), open-entrada/saida/devolucao/inventario, class-{value} (não class-chip-).",
+  "rca of the issue": "/admin/login.tsx usa layout flex row fixo (branding 50% + card 50%) sem media query de breakpoint. Em viewports <768px o card fica com ~50% de 390 = 195px (- padding ≈ 140px). Solução: aplicar Platform/Dimensions ou useWindowDimensions().width < 768 ? flexDirection:'column' : 'row', e em mobile ocultar/reduzir painel branding."
+}
