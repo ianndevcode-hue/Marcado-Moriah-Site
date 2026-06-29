@@ -4,66 +4,62 @@
 Sistema full-stack FastAPI + MongoDB + integração via dupla com PDV LEGAL.
 Site institucional + painel administrativo + cotações multi-fornecedor + conferência cega de NF-e + clube fidelidade.
 
-### Última iteração (29 Jan 2026)
-**Pedido**: refazer site público (estava feio + botões quebrados), garantir tudo responsivo em mobile (admin + site).
-
 ## Stack
 - Frontend: Expo Router 6 + React Native Web (responsivo mobile/tablet/desktop)
 - Backend: FastAPI + Motor (MongoDB async)
 - Database: MongoDB local
-- Integração: PDV LEGAL API v1
+- Integração: PDV LEGAL API v1 (https://api.pdvlegal.com.br)
 
 ## URLs
 - Preview: https://moriah-cotacao-1.preview.emergentagent.com
 - Produção: https://moriah-cotacao-1.emergent.host
 
-## Site Público Refeito (`/site`)
-**Tudo renderiza dados reais do PDV LEGAL + Mongo. Todos os botões são funcionais.**
+## Iteração mais recente — Bug fixes + UX (29 Jan 2026, iteration_5)
 
-### Seções
-1. **Nav sticky** com mobile drawer (hamburguer): Início, Ofertas, Categorias, Clube, Sobre, Contato + botão Entrar (login CPF) + Entrar no Clube (CTA primário)
-2. **Hero** com gradient + foto de mercado + chips/badges flutuantes + 3 stats (10mil clientes, X produtos, 20 anos) + 2 CTAs
-3. **Trust bar** (4 selos: Loja física, Sem mensalidade, Atendimento humano, Produtos frescos)
-4. **Ofertas** com catálogo REAL do PDV LEGAL (`/api/products`) — cards com foto, nome, preço, badge "CLUBE"
-5. **Categorias** com chips coloridos dinâmicos (`/api/categories`) — 16 reais, 12 exibidas
-6. **Por que se cadastrar?** 6 cards de benefícios
-7. **Como funciona** — 3 passos numerados (Cadastre-se → Identifique-se → Economize)
-8. **Clube Signup** — form funcional que POST `/api/web/club-signup` com tela de sucesso
-9. **Depoimentos** — 3 cards com avatar + estrelas
-10. **Sobre nós + Mapa** — texto institucional + iframe Google Maps embed
-11. **Footer** com social (Instagram, WhatsApp, Tel), endereço, horário, email, navegação completa
-12. **WhatsApp flutuante** (link wa.me) fixo no canto inferior direito
+### Bugs corrigidos
+- ✅ Campos numéricos (preço, custo, markup, qty) **aceitam vírgula E ponto** sem perder texto digitado — novo `NumericField` mantém string local e usa `lastEmittedRef` para evitar atropelar a digitação quando o pai re-emite o mesmo valor.
+- ✅ Auto-cálculo do **Preço de Venda** quando usuário digita custo + markup deixando preço vazio. `useEffect` recalcula sempre que `_preco.valorCusto` ou `_preco.markup` mudam; `userEditedValorRef` (useRef) bloqueia sobrescrita se o usuário editar manualmente o preço. Em edição, valor já existente é considerado "do usuário".
+- ✅ Campos "Cód. Produto" e "Cód. Fornecedor" em `/admin/estoque` substituídos por **EntitySelect** com busca por nome (dropdown filtrável).
+- ✅ Erro 500 opaco do PDV LEGAL → resposta amigável `HTTP 400 + JSON {detail: "O PDV LEGAL retornou erro interno..."}`. Status 400 (não 502) evita interceptação de 5xx pelo proxy/ingress (que devolvia HTML Cloudflare).
+- ✅ Tentativas de movimentação fracassadas são gravadas em `db.estoque_movs` com `error` preenchido + `result=null`.
 
-## Responsividade Mobile (Admin + Site)
-| Componente | Mobile (<768) | Tablet (768–1023) | Desktop (≥1024) |
-|---|---|---|---|
-| AdminShell | Drawer overlay (hamburger no top) | Rail 72px | Sidebar 260px |
-| **AdminLogin** | Header compacto verde + card centralizado | Lateral 50/50 | Lateral 50/50 |
-| EntityList | Cards verticais (labels uppercase) | Tabela | Tabela |
-| EntityForm | Fullscreen | Modal centralizado | Modal centralizado |
-| Estoque ops | Grid 2×2 | Grid 4 | Grid 4 |
-| Site público | Drawer + hero single-column | Hero single-column | Hero 2-column com foto |
+### Features novas
+- ✅ Tabela **"Últimas movimentações"** em `/admin/estoque` (GET `/api/admin/estoque/movimentacoes`) — colunas: data, operação (badge colorido), observação, itens, status OK/Erro.
+- ✅ Campos `_estoque_inicial` (criação) e `_estoque_ajuste` (edição) no PRODUTO_SCHEMA. Backend extrai e dispara POST `/v1/estoque/inventario` com `quantidadeContada` (warning se PDV falhar).
+- ✅ Cadastro de fornecedor via XML NF-e — banner em `/admin/recebimento` quando emit CNPJ não está no PDV; modal pré-preenchido com dados do XML (endereco_emit completo); POST `/api/admin/recebimento/{id}/fornecedor-from-xml` cria no PDV.
+- ✅ Máscara CNPJ/CPF (`XX.XXX.XXX/XXXX-XX`) + validação de dígitos (`isValidCnpj`, `isValidCpf`) — feedback ✓/✗ inline em verde/vermelho.
+- ✅ Máscara CEP (`XXXXX-XXX`) + auto-preenchimento de endereço via **ViaCEP** (logradouro, bairro, cidade, UF, IBGE).
+- ✅ Máscara de telefone (`(XX) XXXXX-XXXX`).
+- ✅ NFE Parser extrai `endereco_emit` completo do XML (xLgr, nro, xCpl, xBairro, cMun, xMun, UF, CEP, fone).
 
-## Endpoints Backend (Sincronização Via Dupla — mantidos)
-- CRUD produtos/clientes/fornecedores/grupos/classes/impressoras (POST/PUT/DELETE → PDV LEGAL com `_preco` opcional)
-- `POST /api/admin/pdv/produtos` + `_preco` cria produto + tabela_preco
-- `POST /api/admin/estoque/{entrada|saida|devolucao|inventario}`
-- `POST /api/admin/recebimento/{id}/conferir` com `sync_pdv:true` grava /v1/estoque/entrada
-- `POST /api/admin/cotacoes/{id}/aplicar-vencedor` atualiza valorCusto dos produtos
-- `GET /api/admin/pdv/aliquotas` lista ICMS
+### Limitação conhecida (externa)
+⚠️ **PDV LEGAL atualmente retorna HTTP 500 para `/v1/estoque/entrada`, `/saida`, `/devolucao`, `/inventario`** — verificado direto na API deles via swagger + curl. Não é bug do app. Nosso código mostra mensagem amigável e loga a tentativa. Quando PDV restabelecer o serviço, o fluxo retoma sem mudanças.
 
-## Validações (29 Jan 2026 - testing_agent_v3 iteration_3)
-- ✅ Site público funcional em desktop + mobile (drawer, scroll suave, signup com sucesso)
-- ✅ Catálogo real do PDV (8 produtos no hero, 12 chips de 16 categorias)
-- ✅ Admin mobile dashboard/produtos/estoque OK
-- ✅ Admin login mobile responsivo (header compacto + card)
-- ⚠️ Rota `/login` (cliente CPF) ainda retorna 404 — esperado, será implementada quando necessário
+## Endpoints Backend (resumo)
+- `GET /api/admin/estoque/movimentacoes?limit=50` — histórico local de tentativas (NOVO)
+- `POST /api/admin/estoque/{entrada|saida|devolucao|inventario}` — retorna 400 com mensagem pt-BR em caso de 500 do PDV
+- `POST /api/admin/pdv/produtos` — aceita `_preco` e `_estoque_inicial` opcionais
+- `PUT /api/admin/pdv/produtos/{cod}` — aceita `_preco` e `_estoque_ajuste`
+- `POST /api/admin/recebimento/{id}/fornecedor-from-xml` — cria fornecedor via XML
 
-## Backlog
-- P1: Implementar rota `/login` pública para clientes (CPF) — atualmente botão Entrar redireciona para 404
-- P1: Modularizar `site.tsx` (716 linhas → /src/site/Hero.tsx, Ofertas.tsx, Footer.tsx)
-- P1: Modularizar `server.py` (1916 linhas → admin_pdv.py / cotacoes.py / recebimento.py)
-- P1: Bcrypt admin password; restringir ALLOWED_ORIGINS em produção
-- P2: Cache fornecedor por CNPJ em conferir
-- P2: Pydantic models para validar payloads
-- P3: Dashboard de Margem (top low-markup, histórico custos, alerta NF-e mais cara que cotação)
+## Backlog (P1)
+- Modularizar `entity-form.tsx` (770 linhas) em `src/fields/{NumericField,CnpjField,CepField,PhoneField,EntitySelect}.tsx`
+- Modularizar `server.py` (~2050 linhas) em routers separados
+- TTL/rotação para `estoque_movs` (evitar crescimento descontrolado)
+- Implementar rota `/login` pública (cliente CPF)
+- Bcrypt admin password; restringir ALLOWED_ORIGINS em produção
+
+## Backlog (P2)
+- Cache fornecedor por CNPJ em conferir
+- Pydantic models para validar payloads
+- Dashboard de Margem (top low-markup, histórico custos)
+- SEO URLs amigáveis e PWA manifest no site público
+- Inverso do auto-cálculo (digitar valor + custo → markup)
+
+## Validações (iteration_5)
+- ✅ FIX #1 auto-cálculo: 10×50%=15 OK, 12,99×30%=16,89 OK, override manual preserva valor
+- ✅ FIX #2 mensagem amigável 400 JSON via URL pública
+- ✅ EntitySelect com busca em /admin/estoque (fornecedor + produto)
+- ✅ Tabela movimentações com status OK/Erro
+- ✅ NumericField vírgula/ponto sem perder texto
+- ✅ CNPJ mask + validação, CEP auto-fill ViaCEP, banner XML supplier
