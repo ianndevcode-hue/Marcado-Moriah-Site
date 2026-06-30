@@ -14,7 +14,26 @@ Site institucional + painel administrativo + cotações multi-fornecedor + confe
 - Preview: https://moriah-cotacao-1.preview.emergentagent.com
 - Produção: https://moriah-cotacao-1.emergent.host
 
-## Iteração mais recente — Edição com dados reais do PDV + Persistência (Feb 2026, iteration_6)
+## Iteração mais recente — Bug Crítico de Persistência + Validade (Feb 2026, iteration_7)
+
+### Bug crítico corrigido (preço não salvava no PDV)
+- ✅ **`_save_tabela_preco`** completamente reescrito no modo edição: agora parte do registro EXISTENTE como base, sobrescreve apenas campos editáveis (valor, valorCusto, markup, codAliquota, estoqueMinimo, estoqueMaximo, codCfop, codCsosn, codCst, pausado, pausadoEstoque), e aplica defaults seguros para Simples Nacional:
+  - `codAliquota` → 24 quando 0 (PDV exige >0)
+  - `codCfop` → "5102" quando vazio (PDV exige)
+  - `codCsosn` → "102" quando vazio (Simples Nacional)
+  - `cstPisCofins` → "49" quando "00"/"01"/etc (PIS/COFINS de regime normal não é aceito em Simples Nacional)
+- ✅ **Payload strip**: backend remove campos auxiliares (`_dataValidade`, `_estoque_atual`, `_estoque_saldo`, `nomeGrupo`, `nomeImpressora*`) antes de enviar ao PDV.
+- ✅ Validado via pytest e UI: PUT retorna `{ok:true}` sem warnings; GET subsequente mostra preço persistido (custo=10, markup=60, valor=16 → tudo gravado).
+
+### Auto-cálculo refinado
+- ✅ `userTouchedCostMarkupRef` agora exige que o usuário toque em custo OU markup antes de auto-calcular — preserva o preço armazenado no PDV ao abrir o modal (quando PDV tem valor>0 fica intocado; quando PDV tem valor=0 com custo+markup, auto-preenche sugestão).
+
+### Feature nova — Data de Vencimento
+- ✅ Novo `FieldType: "date"` + componente `DateField` (input HTML5 date com helper "vence em N dia(s)" / "⚠ VENCIDO há N dia(s)" / "⚠ VENCE HOJE", colorido conforme proximidade).
+- ✅ Campo `_dataValidade` no PRODUTO_SCHEMA — ao selecionar uma data, recalcula `diasValidade` (campo nativo do PDV) automaticamente.
+- ✅ Backend strip do `_dataValidade` no payload (PDV só conhece `diasValidade`).
+
+## Iteração anterior — Edição com dados reais do PDV + Persistência (Feb 2026, iteration_6)
 
 ### Novas features
 - ✅ **Editar produto agora puxa Markup/Custo/Venda atuais do PDV LEGAL** (tabela_preco da filial padrão) — backend `GET /api/admin/pdv/produtos/{cod}` anexa `_preco` completo + `_estoque_atual` (saldo da filial).
