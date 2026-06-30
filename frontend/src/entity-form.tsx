@@ -75,22 +75,39 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [draftRestored, setDraftRestored] = useState<boolean>(false);
 
   // Flag: usuário editou manualmente _preco.valor? Se sim, NÃO sobrescrever via auto-cálculo.
   const userEditedValorRef = useRef<boolean>(false);
+  // Para persistir rascunho do formulário no browser
+  const draftKey = `entityform_draft_${schema.entity}_${recordCode ?? "new"}`;
+  const skipNextDraftSaveRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!open) return;
     setErr(null);
+    setDraftRestored(false);
     userEditedValorRef.current = false; // reset ao abrir
     if (isEdit && recordCode != null) {
       setLoading(true);
       adminApi
         .get(schema.entity, String(recordCode))
         .then((r) => {
-          setForm(r || {});
-          // Na edição, considera que o valor já existente foi "decidido" pelo usuário
-          if (Number(getPath(r || {}, "_preco.valor")) > 0) {
+          let next = r || {};
+          // Tenta restaurar rascunho (mais recente que o load)
+          try {
+            const raw = typeof localStorage !== "undefined" ? localStorage.getItem(draftKey) : null;
+            if (raw) {
+              const draft = JSON.parse(raw);
+              if (draft && typeof draft === "object" && draft.__form) {
+                next = { ...next, ...draft.__form };
+                setDraftRestored(true);
+              }
+            }
+          } catch { /* ignora */ }
+          skipNextDraftSaveRef.current = true; // não salva o que acabou de carregar
+          setForm(next);
+          if (Number(getPath(next, "_preco.valor")) > 0) {
             userEditedValorRef.current = true;
           }
         })
@@ -102,9 +119,45 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
       schema.fields.forEach((f) => {
         if (f.type === "bool") empty[f.key] = false;
       });
-      setForm(empty);
+      let next = empty;
+      try {
+        const raw = typeof localStorage !== "undefined" ? localStorage.getItem(draftKey) : null;
+        if (raw) {
+          const draft = JSON.parse(raw);
+          if (draft && typeof draft === "object" && draft.__form) {
+            next = { ...empty, ...draft.__form };
+            setDraftRestored(true);
+          }
+        }
+      } catch { /* ignora */ }
+      skipNextDraftSaveRef.current = true;
+      setForm(next);
     }
   }, [open, recordCode, schema.entity]);
+
+  // Salva rascunho a cada mudança do form (com debounce simples)
+  useEffect(() => {
+    if (!open) return;
+    if (skipNextDraftSaveRef.current) {
+      skipNextDraftSaveRef.current = false;
+      return;
+    }
+    const t = setTimeout(() => {
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(draftKey, JSON.stringify({ __form: form, ts: Date.now() }));
+        }
+      } catch { /* localStorage cheio ou indisponível */ }
+    }, 500);
+    return () => clearTimeout(t);
+  }, [form, open, draftKey]);
+
+  const discardDraft = () => {
+    try {
+      if (typeof localStorage !== "undefined") localStorage.removeItem(draftKey);
+    } catch { /* */ }
+    setDraftRestored(false);
+  };
 
   const updateField = (key: string, val: any) => {
     // Se o usuário tocar no campo _preco.valor manualmente, marca para não auto-sobrescrever.
@@ -148,6 +201,10 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
       } else {
         await adminApi.create(schema.entity, payload);
       }
+      // Limpa rascunho ao salvar com sucesso
+      try {
+        if (typeof localStorage !== "undefined") localStorage.removeItem(draftKey);
+      } catch { /* */ }
       onSaved?.();
       onClose();
     } catch (e: any) {
@@ -182,6 +239,25 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
             </View>
           ) : (
             <ScrollView style={{ maxHeight: isMobile ? undefined : 560, flex: isMobile ? 1 : undefined }} contentContainerStyle={{ padding: spacing.lg, gap: spacing.lg }}>
+              {draftRestored ? (
+                <View style={styles.draftBanner} testID="draft-restored-banner">
+                  <Ionicons name="document-text" size={18} color={colors.primaryDark} />
+                  <Text style={{ flex: 1, color: colors.textPrimary, fontSize: 12, fontWeight: "600" }}>
+                    Rascunho não salvo restaurado. As alterações que você fez antes foram preservadas.
+                  </Text>
+                  <Pressable testID="draft-discard" onPress={() => { discardDraft(); /* recarrega do PDV */ if (isEdit && recordCode != null) { adminApi.get(schema.entity, String(recordCode)).then((r) => { skipNextDraftSaveRef.current = true; setForm(r || {}); }); } else { const empty: any = {}; schema.fields.forEach((f) => { if (f.type === "bool") empty[f.key] = false; }); skipNextDraftSaveRef.current = true; setForm(empty); } }} style={styles.draftBtn}>
+                    <Text style={{ color: colors.savings, fontWeight: "700", fontSize: 12 }}>Descartar</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+              {isEdit && schema.entity === "produtos" && form?._estoque_atual !== undefined ? (
+                <View style={styles.estoqueInfo} testID="estoque-atual-info">
+                  <Ionicons name="cube" size={18} color={colors.primaryDark} />
+                  <Text style={{ flex: 1, color: colors.textPrimary, fontSize: 13 }}>
+                    Estoque atual no PDV: <Text style={{ fontWeight: "800", color: colors.primaryDark }}>{form._estoque_atual}</Text> unidades · Filial padrão
+                  </Text>
+                </View>
+              ) : null}
               {groupNames.map((gn) => (
                 <View key={gn} style={styles.section}>
                   <Text style={styles.sectionTitle}>{gn}</Text>
@@ -762,6 +838,9 @@ const styles = StyleSheet.create({
   dropOpt: { paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, borderColor: colors.divider, flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   uploadBox: { borderWidth: 2, borderColor: colors.divider, borderStyle: "dashed", borderRadius: radii.md, padding: spacing.lg, alignItems: "center", justifyContent: "center", minHeight: 140, backgroundColor: colors.bg },
   notice: { flexDirection: "row", gap: 8, alignItems: "center", padding: spacing.md, borderRadius: radii.md, borderWidth: 1 },
+  draftBanner: { flexDirection: "row", gap: 10, alignItems: "center", padding: spacing.md, backgroundColor: "#FEF7E0", borderRadius: radii.md, borderLeftWidth: 4, borderLeftColor: colors.accent },
+  draftBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.savings, backgroundColor: colors.white },
+  estoqueInfo: { flexDirection: "row", gap: 10, alignItems: "center", padding: spacing.md, backgroundColor: colors.primaryLight, borderRadius: radii.md, borderLeftWidth: 4, borderLeftColor: colors.primaryDark },
   foot: { flexDirection: "row", gap: spacing.md, justifyContent: "flex-end", padding: spacing.lg, borderTopWidth: 1, borderColor: colors.divider, backgroundColor: colors.bg },
   btn: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 18, paddingVertical: 11, borderRadius: radii.pill },
   btnPrimary: { backgroundColor: colors.primary },

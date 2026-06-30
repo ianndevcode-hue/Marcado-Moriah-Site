@@ -1,0 +1,23 @@
+{
+  "summary": "Iteração 6 — Ambos os fixes da PRIORITY 1 (carregar _preco e _estoque_atual do PDV) e PRIORITY 2 (persistência de rascunho em localStorage) PASSARAM. Backend GET /api/admin/pdv/produtos/10248000 retorna 'codigo'=10248000, 'descricaoCupom'='ACHOCPO 3 CORACOES CHOCOLATTO LATA', '_estoque_atual'=15, e '_preco' com todas as chaves esperadas (codigo, codFilial=38429, valor=0, valorCusto=5.99, markup=42.85, estoqueMinimo, estoqueMaximo, codCfop, codCsosn, codCst, cstPisCofins, pis, cofins, codAliquota, pausado, pausadoEstoque). Frontend: ao clicar EDITAR em /admin/produtos no produto 10248000 o banner azul 'Estoque atual no PDV: 15 unidades · Filial padrão' (testID=estoque-atual-info) aparece e os campos mostram valorCusto=5,99 / markup=42,85 / descricaoCupom='ACHOCPO 3 CORACOES CHOCOLATTO LATA'. Campo valor mostra 8,56 (auto-calc 5.99×1.4285) porque PDV armazena valor=0 — o auto-cálculo do front computa a partir do markup+custo reais do PDV, comportamento intencional. Draft EDIT: alterar markup→50 + fechar + reabrir mostra banner amarelo + markup='50'; clicar Descartar restaura markup=42,85 e oculta banner. Draft NEW: digitar 'TESTE DRAFT' + fechar + reabrir mostra banner + descricaoCupom='TESTE DRAFT'; Descartar limpa campo. Regressão auto-calc OK (custo=10, markup=50 → valor=15).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_admin_pdv.py", "/app/backend/tests/test_estoque_movs_iter4.py"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "PDV armazena valor=0 (preço de venda) para 10248000 mesmo tendo valorCusto=5.99/markup=42.85. O auto-cálculo do front 'preenche' essa lacuna no display, mas o cadastro real no PDV continua com valor=0 — pode confundir admin que pensa estar vendo o preço efetivo. Sugestão: exibir badge 'auto-calculado' quando _preco.valor=0 no payload original.",
+    "entity-form.tsx tem 849 linhas — recomenda-se splittar NumericField/CnpjField/CepField/PhoneField/EntitySelect em arquivos separados (>700 linhas, sugestão de qualidade)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (GET produto retorna _preco completo + _estoque_atual=15)", "frontend": "100% (banners estoque + draft com discard funcionando; auto-calc regressão OK)"},
+  "test_credentials": "admin@moriahmercado.com / Moriah@2026 — OK; produto teste 10248000 ACHOCPO 3 CORACOES (PDV: valorCusto=5.99, markup=42.85, valor=0, saldoTotal=15)",
+  "seed_data_creation": "Nenhum dado novo de seed — apenas leitura.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "TestIDs corretos para listas admin: row-edit-{cod} (não 'produtos-edit-{cod}'), row-delete-{cod}, entity-new, entity-search, entity-reload. EntityForm: entity-form-close, entity-form-cancel, entity-form-save, estoque-atual-info, draft-restored-banner, draft-discard. Campos: field-{key} onde key pode ser dot path '_preco.valor', '_preco.markup', '_preco.valorCusto', 'descricaoCupom'. Draft é salvo em localStorage com chave 'entityform_draft_produtos_{cod || \"new\"}' após 500ms de debounce. Auto-calc do valor de venda só dispara se userEditedValorRef=false (zerado ao abrir modal; setado true quando _preco.valor inicial é >0 ou quando usuário digita no campo).",
+  "rca of the issue": "Sem bugs nesta iteração. Os 2 fixes funcionaram como projetados. Único ponto de atenção: quando PDV tem valor=0 e markup>0, o front auto-calcula e exibe valor>0 mesmo sem persistência no PDV — pode ser percebido como 'mostrando dado incorreto' mas é UX intencional."
+}

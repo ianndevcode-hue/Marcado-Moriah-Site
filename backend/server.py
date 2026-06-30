@@ -907,6 +907,41 @@ async def admin_pdv_get(entity: str, cod: str, _: dict = Depends(require_admin))
     body = await pdv_get(route_map[entity](cod))
     if body is None:
         raise HTTPException(status_code=404, detail="Registro não encontrado.")
+    # Para produtos, anexa a tabela de preço da filial atual em _preco (mesmo formato usado no save)
+    if entity == "produtos" and isinstance(body, dict):
+        try:
+            cod_int = int(cod)
+            entry = await _find_tabela_preco_entry(cod_int, _filial_default())
+            if entry:
+                body["_preco"] = {
+                    "codigo": entry.get("codigo"),
+                    "codFilial": entry.get("codFilial"),
+                    "valor": entry.get("valor"),
+                    "valorCusto": entry.get("valorCusto"),
+                    "markup": entry.get("markup"),
+                    "estoqueMinimo": entry.get("estoqueMinimo"),
+                    "estoqueMaximo": entry.get("estoqueMaximo"),
+                    "codCfop": entry.get("codCfop"),
+                    "codCsosn": entry.get("codCsosn"),
+                    "codCst": entry.get("codCst"),
+                    "cstPisCofins": entry.get("cstPisCofins"),
+                    "pis": entry.get("pis"),
+                    "cofins": entry.get("cofins"),
+                    "codAliquota": entry.get("codAliquota"),
+                    "pausado": entry.get("pausado"),
+                    "pausadoEstoque": entry.get("pausadoEstoque"),
+                }
+        except Exception as e:
+            logger.warning("[admin] fetch tabela_preco para edit %s: %s", cod, e)
+        # Anexa saldo de estoque atual da filial
+        try:
+            cod_int = int(cod)
+            saldo = await pdv_get(PdvRoutes.estoque_saldo(str(cod_int)))
+            if isinstance(saldo, dict):
+                body["_estoque_atual"] = saldo.get("saldoTotal", 0)
+                body["_estoque_saldo"] = saldo  # raw para debug/exibição
+        except Exception as e:
+            logger.warning("[admin] fetch saldo para edit %s: %s", cod, e)
     return body
 
 
