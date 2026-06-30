@@ -2,10 +2,81 @@
 // Permite ao usuário ajustar dados (descrição, EAN, unidade, NCM, grupo etc.),
 // decidir se é individual/conjunto e estocavel/venda, e gravar no PDV.
 import React, { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { adminApi } from "@/src/admin-api";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
+
+// Componente leve que aceita digitação livre com vírgula OU ponto,
+// mantendo o texto exato que o usuário digitou e emitindo number p/ o form.
+function NumInput({ value, onChangeNumber, placeholder, testID, integer = false }: { value: any; onChangeNumber: (n: number) => void; placeholder?: string; testID?: string; integer?: boolean }) {
+  const initFromValue = (v: any) => v === undefined || v === null || v === 0 || v === ""
+    ? ""
+    : integer ? String(Math.trunc(Number(v) || 0)) : String(v).replace(".", ",");
+  const [text, setText] = useState<string>(initFromValue(value));
+  const [lastEmitted, setLastEmitted] = useState<number>(Number(value) || 0);
+  // Sincroniza com mudanças externas (sem atropelar o usuário)
+  useEffect(() => {
+    if (Math.abs(Number(value || 0) - lastEmitted) < 0.0001) return;
+    setLastEmitted(Number(value) || 0);
+    setText(initFromValue(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  const handle = (t: string) => {
+    const cleaned = integer ? t.replace(/[^\d-]/g, "") : t.replace(/[^\d.,-]/g, "");
+    setText(cleaned);
+    let n: number;
+    if (integer) {
+      const p = parseInt(cleaned, 10);
+      n = isNaN(p) ? 0 : p;
+    } else {
+      const normalized = cleaned.replace(/\.(?=.*[.,])/g, "").replace(/,/g, ".");
+      const p = parseFloat(normalized);
+      n = isNaN(p) ? 0 : p;
+    }
+    setLastEmitted(n);
+    onChangeNumber(n);
+  };
+  return (
+    <TextInput
+      testID={testID}
+      value={text}
+      onChangeText={handle}
+      placeholder={placeholder || (integer ? "0" : "0,00")}
+      placeholderTextColor={colors.textHint}
+      keyboardType="decimal-pad"
+      style={styles.input}
+    />
+  );
+}
+
+// Campo de data (HTML5 <input type="date"> no web, fallback em mobile)
+function DateInput({ value, onChange, testID }: { value: string; onChange: (v: string) => void; testID?: string }) {
+  const inputStyle = {
+    backgroundColor: colors.bg,
+    border: `1px solid ${colors.divider}`,
+    borderRadius: radii.sm,
+    padding: "10px 12px",
+    fontSize: fontSize.body,
+    color: colors.textPrimary,
+    outline: "none",
+    fontFamily: "inherit",
+    width: "100%",
+    boxSizing: "border-box" as const,
+  };
+  if (Platform.OS === "web") {
+    return React.createElement("input", {
+      "data-testid": testID,
+      type: "date",
+      value: value || "",
+      onChange: (e: any) => onChange(e.target.value),
+      style: inputStyle,
+    });
+  }
+  return (
+    <TextInput testID={testID} value={value || ""} onChangeText={onChange} placeholder="AAAA-MM-DD" style={styles.input} />
+  );
+}
 
 type Props = {
   open: boolean;
@@ -29,6 +100,8 @@ export function CadastrarProdutoModal({ open, onClose, recvId, item, onSaved }: 
 
   const [form, setForm] = useState<any>({});
   const [preco, setPreco] = useState<any>({});
+  const [dataValidade, setDataValidade] = useState<string>("");
+  const [estoqueInicial, setEstoqueInicial] = useState<number>(0);
 
   useEffect(() => {
     if (!open) return;
@@ -73,7 +146,10 @@ export function CadastrarProdutoModal({ open, onClose, recvId, item, onSaved }: 
       codGrupo: 0,
       codigoFornecedor: 0,
       codigoImpressora: 0,
+      diasValidade: 0,
     });
+    setDataValidade("");
+    setEstoqueInicial(item?.quantidade ? Number(item.quantidade) : 0);
     setPreco({
       valor: item?.valor_unit_trib || 0,
       valorCusto: item?.valor_unit_trib || 0,
@@ -98,8 +174,17 @@ export function CadastrarProdutoModal({ open, onClose, recvId, item, onSaved }: 
     setSaving(true);
     try {
       const upf = parseInt(unidadesPorFardo, 10) || 1;
+      // Se data de vencimento foi informada, calcula diasValidade
+      let diasValid = Number(form.diasValidade) || 0;
+      if (dataValidade && /^\d{4}-\d{2}-\d{2}$/.test(dataValidade)) {
+        const target = new Date(`${dataValidade}T00:00:00`);
+        const today = new Date(); today.setHours(0, 0, 0, 0);
+        const days = Math.max(0, Math.round((target.getTime() - today.getTime()) / 86400000));
+        diasValid = days;
+      }
       const payload = {
         ...form,
+        diasValidade: diasValid,
         codGrupo: Number(form.codGrupo) || 0,
         codigoFornecedor: Number(form.codigoFornecedor) || 0,
         codigoImpressora: Number(form.codigoImpressora) || 0,
@@ -116,6 +201,7 @@ export function CadastrarProdutoModal({ open, onClose, recvId, item, onSaved }: 
         unidades_por_fardo: upf,
         vende_em: decisao === "conjunto" ? "fardo" : "unidade",
         estoca_em: estocavel ? (decisao === "conjunto" ? "fardo" : "unidade") : "unidade",
+        estoque_inicial: estoqueInicial > 0 ? estoqueInicial : 0,
       };
       const r = await adminApi.recvCadastrarProduto(recvId, body);
       onSaved?.(r.codigo);
@@ -163,12 +249,11 @@ export function CadastrarProdutoModal({ open, onClose, recvId, item, onSaved }: 
                 {decisao === "conjunto" && (
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>Unidades por fardo</Text>
-                    <TextInput
+                    <NumInput
                       testID="cad-upf"
-                      value={unidadesPorFardo}
-                      onChangeText={(t) => setUnidadesPorFardo(t.replace(/[^0-9]/g, ""))}
-                      keyboardType="number-pad"
-                      style={styles.input}
+                      value={Number(unidadesPorFardo) || 0}
+                      onChangeNumber={(n) => setUnidadesPorFardo(String(Math.max(1, Math.trunc(n))))}
+                      integer
                     />
                   </View>
                 )}
@@ -292,7 +377,11 @@ export function CadastrarProdutoModal({ open, onClose, recvId, item, onSaved }: 
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.label}>Fator Compra→Venda</Text>
-                  <TextInput testID="cad-fator" value={String(form.fatorUnidade)} onChangeText={(t) => updateForm("fatorUnidade", parseFloat(t.replace(",", ".")) || 1)} keyboardType="decimal-pad" style={styles.input} />
+                  <NumInput
+                    testID="cad-fator"
+                    value={form.fatorUnidade}
+                    onChangeNumber={(n) => updateForm("fatorUnidade", n || 1)}
+                  />
                 </View>
               </View>
               <View style={styles.row}>
@@ -311,21 +400,71 @@ export function CadastrarProdutoModal({ open, onClose, recvId, item, onSaved }: 
               </View>
             </View>
 
+            {/* Validade e Estoque Inicial */}
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>3. Validade e Estoque Inicial</Text>
+              <View style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.label}>Data de Vencimento</Text>
+                  <DateInput testID="cad-dataValidade" value={dataValidade} onChange={setDataValidade} />
+                  {dataValidade ? (() => {
+                    const target = new Date(`${dataValidade}T00:00:00`);
+                    const today = new Date(); today.setHours(0, 0, 0, 0);
+                    const days = Math.round((target.getTime() - today.getTime()) / 86400000);
+                    return (
+                      <Text style={[styles.helper, { color: days < 30 ? colors.savings : colors.textSecondary }]}>
+                        {days < 0 ? `⚠ VENCIDO há ${Math.abs(days)} dia(s)` : days === 0 ? `⚠ VENCE HOJE` : `vence em ${days} dia(s)`}
+                      </Text>
+                    );
+                  })() : null}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.label}>Dias de Validade</Text>
+                  <NumInput
+                    testID="cad-diasValidade"
+                    value={form.diasValidade}
+                    onChangeNumber={(n) => updateForm("diasValidade", n)}
+                    integer
+                  />
+                  <Text style={styles.helper}>Calculado da data acima ou preencher direto</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.label}>Estoque Inicial (Qtd)</Text>
+                  <NumInput
+                    testID="cad-estoqueInicial"
+                    value={estoqueInicial}
+                    onChangeNumber={setEstoqueInicial}
+                  />
+                  <Text style={styles.helper}>Pré-preenchido com qtd da NF-e</Text>
+                </View>
+              </View>
+            </View>
+
             {paraVenda && (
               <View style={styles.section}>
-                <Text style={styles.sectionTitle}>3. Preço & Tributos (filial padrão)</Text>
+                <Text style={styles.sectionTitle}>4. Preço & Tributos (filial padrão)</Text>
                 <View style={styles.row}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.label}>Preço Venda (R$)</Text>
-                    <TextInput testID="cad-pvenda" value={String(preco.valor)} onChangeText={(t) => updatePreco("valor", parseFloat(t.replace(",", ".")) || 0)} keyboardType="decimal-pad" style={styles.input} />
-                  </View>
-                  <View style={{ flex: 1 }}>
                     <Text style={styles.label}>Preço Custo (R$)</Text>
-                    <TextInput testID="cad-pcusto" value={String(preco.valorCusto)} onChangeText={(t) => updatePreco("valorCusto", parseFloat(t.replace(",", ".")) || 0)} keyboardType="decimal-pad" style={styles.input} />
+                    <NumInput testID="cad-pcusto" value={preco.valorCusto} onChangeNumber={(n) => updatePreco("valorCusto", n)} />
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>Markup (%)</Text>
-                    <TextInput testID="cad-markup" value={String(preco.markup)} onChangeText={(t) => updatePreco("markup", parseFloat(t.replace(",", ".")) || 0)} keyboardType="decimal-pad" style={styles.input} />
+                    <NumInput testID="cad-markup" value={preco.markup} onChangeNumber={(n) => {
+                      updatePreco("markup", n);
+                      // Auto-calcula preço de venda se ainda não foi setado pelo usuário
+                      const c = Number(preco.valorCusto) || 0;
+                      if (c > 0 && (!preco.valor || preco.valor === 0)) {
+                        updatePreco("valor", Number((c * (1 + n / 100)).toFixed(2)));
+                      } else if (c > 0) {
+                        updatePreco("valor", Number((c * (1 + n / 100)).toFixed(2)));
+                      }
+                    }} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.label}>Preço Venda (R$)</Text>
+                    <NumInput testID="cad-pvenda" value={preco.valor} onChangeNumber={(n) => updatePreco("valor", n)} />
+                    <Text style={styles.helper}>Preencha custo + markup; auto-calcula</Text>
                   </View>
                 </View>
                 <View style={styles.row}>
@@ -349,11 +488,11 @@ export function CadastrarProdutoModal({ open, onClose, recvId, item, onSaved }: 
                 <View style={styles.row}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>PIS (%)</Text>
-                    <TextInput value={String(preco.pis)} onChangeText={(t) => updatePreco("pis", parseFloat(t.replace(",", ".")) || 0)} keyboardType="decimal-pad" style={styles.input} />
+                    <NumInput value={preco.pis} onChangeNumber={(n) => updatePreco("pis", n)} />
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.label}>COFINS (%)</Text>
-                    <TextInput value={String(preco.cofins)} onChangeText={(t) => updatePreco("cofins", parseFloat(t.replace(",", ".")) || 0)} keyboardType="decimal-pad" style={styles.input} />
+                    <NumInput value={preco.cofins} onChangeNumber={(n) => updatePreco("cofins", n)} />
                   </View>
                 </View>
               </View>

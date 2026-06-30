@@ -1,6 +1,6 @@
 // Componente genérico de formulário CRUD: cria/edita registros do PDV LEGAL via /api/admin/pdv/{entity}
 import React, { useEffect, useRef, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, ActivityIndicator, useWindowDimensions } from "react-native";
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, ActivityIndicator, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
 import { adminApi } from "@/src/admin-api";
@@ -826,7 +826,8 @@ function CepField({ field, value, onChange, onAutoFill, w }: { field: Field; val
 }
 
 function DateField({ field, value, onChange, w }: { field: Field; value: any; onChange: (v: any) => void; w: any }) {
-  // Mostra a data formatada (DD/MM/YYYY) e o nº de dias até lá. Aceita input nativo HTML5 date.
+  // No web, React Native TextInput não suporta type="date" nativamente.
+  // Renderiza um <input type="date"> HTML5 via React.createElement para abrir o picker do navegador.
   const ymd = typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : "";
   let daysLeft: number | null = null;
   if (ymd) {
@@ -835,20 +836,40 @@ function DateField({ field, value, onChange, w }: { field: Field; value: any; on
     daysLeft = Math.round((target.getTime() - today.getTime()) / 86400000);
   }
   const ddmmyyyy = ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${ymd.slice(0, 4)}` : "";
+  const inputStyle = {
+    backgroundColor: colors.bg,
+    border: `1px solid ${colors.divider}`,
+    borderRadius: radii.sm,
+    padding: "10px 12px",
+    fontSize: fontSize.body,
+    color: colors.textPrimary,
+    outline: "none",
+    fontFamily: "inherit",
+    width: "100%",
+    boxSizing: "border-box" as const,
+  };
+
   return (
     <View style={[styles.fieldWrap, { width: w as any }]}>
       <Text style={styles.label}>{field.label}{field.required ? " *" : ""}</Text>
-      {/* Em Web, TextInput com type=date abre o picker nativo */}
-      <TextInput
-        testID={`field-${field.key}`}
-        value={ymd}
-        onChangeText={onChange}
-        placeholder="AAAA-MM-DD"
-        placeholderTextColor={colors.textHint}
-        style={styles.input}
-        // @ts-ignore: react-native-web aceita type
-        type="date"
-      />
+      {Platform.OS === "web"
+        ? React.createElement("input", {
+            "data-testid": `field-${field.key}`,
+            type: "date",
+            value: ymd,
+            onChange: (e: any) => onChange(e.target.value),
+            style: inputStyle,
+          })
+        : (
+          <TextInput
+            testID={`field-${field.key}`}
+            value={ymd}
+            onChangeText={onChange}
+            placeholder="AAAA-MM-DD"
+            placeholderTextColor={colors.textHint}
+            style={styles.input}
+          />
+        )}
       {ymd ? (
         <Text style={[styles.helper, { color: daysLeft !== null && daysLeft < 30 ? colors.savings : colors.textSecondary }]}>
           {ddmmyyyy}

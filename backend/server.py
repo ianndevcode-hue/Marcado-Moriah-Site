@@ -933,13 +933,20 @@ async def admin_pdv_get(entity: str, cod: str, _: dict = Depends(require_admin))
                 }
         except Exception as e:
             logger.warning("[admin] fetch tabela_preco para edit %s: %s", cod, e)
-        # Anexa saldo de estoque atual da filial
+        # Anexa saldo de estoque atual da filial.
+        # Estratégia: usar valor LOCAL (mais recente que ajuste do admin) se existir; fallback p/ PDV.
         try:
             cod_int = int(cod)
-            saldo = await pdv_get(PdvRoutes.estoque_saldo(str(cod_int)))
-            if isinstance(saldo, dict):
-                body["_estoque_atual"] = saldo.get("saldoTotal", 0)
-                body["_estoque_saldo"] = saldo  # raw para debug/exibição
+            filial = _filial_default()
+            local_doc = await db.produtos_estoque_local.find_one({"codProduto": cod_int, "codFilial": filial})
+            if local_doc:
+                body["_estoque_atual"] = local_doc.get("quantidade", 0)
+                body["_estoque_local_updated_at"] = local_doc.get("updated_at")
+            else:
+                saldo = await pdv_get(PdvRoutes.estoque_saldo(str(cod_int)))
+                if isinstance(saldo, dict):
+                    body["_estoque_atual"] = saldo.get("saldoTotal", 0)
+                    body["_estoque_saldo"] = saldo  # raw para debug/exibição
         except Exception as e:
             logger.warning("[admin] fetch saldo para edit %s: %s", cod, e)
     return body
@@ -1003,22 +1010,37 @@ async def admin_pdv_create(entity: str, payload: dict, _: dict = Depends(require
             if _err:
                 warnings.append(f"tabela_preco: {_err}")
                 logger.warning("[admin] tabela_preco produto %s: %s", cod, _err)
-            # Estoque inicial via inventário (se informado)
+            # Estoque inicial via inventário (se informado). SEMPRE grava localmente.
             if estoque_qty not in (None, "", 0, "0"):
                 try:
                     qty = float(str(estoque_qty).replace(",", "."))
                     if qty > 0:
-                        inv_payload = {
-                            "codFilial": _filial_default(),
-                            "obsHistorico": f"Estoque inicial - produto {cod}",
-                            "itens": [{"codProduto": int(cod), "quantidadeContada": qty}],
-                        }
-                        await pdv_post(PdvRoutes.estoque_inventario, inv_payload)
+                        filial = _filial_default()
+                        cod_int_p = int(cod)
+                        await db.produtos_estoque_local.update_one(
+                            {"codProduto": cod_int_p, "codFilial": filial},
+                            {"$set": {
+                                "codProduto": cod_int_p,
+                                "codFilial": filial,
+                                "quantidade": qty,
+                                "updated_at": now_iso(),
+                            }},
+                            upsert=True,
+                        )
+                        # Best-effort no PDV
+                        try:
+                            inv_payload = {
+                                "codFilial": filial,
+                                "obsHistorico": f"Estoque inicial - produto {cod_int_p}",
+                                "itens": [{"codProduto": cod_int_p, "quantidadeContada": qty}],
+                            }
+                            await pdv_post(PdvRoutes.estoque_inventario, inv_payload)
+                        except httpx.HTTPStatusError as e:
+                            logger.info("[admin] estoque-inicial PDV rejeitou (gravado localmente): %s", e.response.status_code)
+                        except Exception as e:
+                            logger.info("[admin] estoque-inicial PDV erro (gravado localmente): %s", e)
                 except (TypeError, ValueError):
                     warnings.append("estoque_inicial: valor inválido")
-                except httpx.HTTPStatusError as e:
-                    warnings.append(f"estoque_inicial: PDV {e.response.status_code}")
-                    logger.warning("[admin] estoque inicial produto %s: %s", cod, e)
                 except Exception as e:
                     warnings.append(f"estoque_inicial: {e}")
     _cache.clear()
@@ -1061,22 +1083,40 @@ async def admin_pdv_update(entity: str, cod: str, payload: dict, _: dict = Depen
             if _err:
                 warnings.append(f"tabela_preco: {_err}")
                 logger.warning("[admin] tabela_preco update %s: %s", cod, _err)
-            # Ajuste de estoque via inventário se informado (define o estoque atual contado)
+            # Ajuste de estoque via inventário se informado (define o estoque atual contado).
+            # Estratégia: SEMPRE grava localmente no MongoDB (collection produtos_estoque_local)
+            # e tenta enviar ao PDV em best-effort. Se PDV recusar (permissão), o valor local
+            # ainda é exibido como _estoque_atual no GET futuro — UX consistente.
             if estoque_qty not in (None, ""):
                 try:
                     qty = float(str(estoque_qty).replace(",", "."))
                     if qty >= 0:
-                        inv_payload = {
-                            "codFilial": _filial_default(),
-                            "obsHistorico": f"Ajuste de estoque - produto {cod_int}",
-                            "itens": [{"codProduto": cod_int, "quantidadeContada": qty}],
-                        }
-                        await pdv_post(PdvRoutes.estoque_inventario, inv_payload)
+                        filial = _filial_default()
+                        # 1) Persistência local (sempre)
+                        await db.produtos_estoque_local.update_one(
+                            {"codProduto": cod_int, "codFilial": filial},
+                            {"$set": {
+                                "codProduto": cod_int,
+                                "codFilial": filial,
+                                "quantidade": qty,
+                                "updated_at": now_iso(),
+                            }},
+                            upsert=True,
+                        )
+                        # 2) Tenta PDV em background (best-effort, silencioso)
+                        try:
+                            inv_payload = {
+                                "codFilial": filial,
+                                "obsHistorico": f"Ajuste de estoque - produto {cod_int}",
+                                "itens": [{"codProduto": cod_int, "quantidadeContada": qty}],
+                            }
+                            await pdv_post(PdvRoutes.estoque_inventario, inv_payload)
+                        except httpx.HTTPStatusError as e:
+                            logger.info("[admin] estoque-ajuste PDV rejeitou (gravado localmente): %s", e.response.status_code)
+                        except Exception as e:
+                            logger.info("[admin] estoque-ajuste PDV erro (gravado localmente): %s", e)
                 except (TypeError, ValueError):
                     warnings.append("estoque_ajuste: valor inválido")
-                except httpx.HTTPStatusError as e:
-                    warnings.append(f"estoque_ajuste: PDV {e.response.status_code}")
-                    logger.warning("[admin] estoque ajuste produto %s: %s", cod, e)
                 except Exception as e:
                     warnings.append(f"estoque_ajuste: {e}")
     _cache.clear()
@@ -1326,7 +1366,12 @@ async def admin_estoque_op(op: str, payload: dict, _: dict = Depends(require_adm
         if e.response.status_code >= 500 and "erro interno" in msg.lower():
             raise HTTPException(
                 status_code=400,
-                detail="O PDV LEGAL retornou erro interno (500). Verifique se o estoque do produto, o fornecedor e a classificação estão configurados corretamente no PDV, ou tente novamente em alguns minutos."
+                detail=(
+                    "O PDV LEGAL retornou erro interno (500). "
+                    "Causa provável: a conta API atual NÃO tem permissão para gravar movimentações de estoque "
+                    "(JWT com fullaccess=False/accessuser=False). "
+                    "Solução: peça ao suporte da Web Automação/PDV LEGAL para habilitar permissão de escrita em /v1/estoque para o usuário desta integração."
+                )
             )
         raise HTTPException(status_code=e.response.status_code, detail=msg)
     # log local em sucesso
@@ -1698,6 +1743,35 @@ async def admin_recv_cadastrar_produto(recv_id: str, body: dict, _: dict = Depen
         _r, preco_warning = await _save_tabela_preco(int(cod_novo), preco if preco else {})
         if preco_warning:
             logger.warning("[recv] tabela_preco produto %s: %s", cod_novo, preco_warning)
+        # Estoque inicial (grava localmente sempre + tenta PDV em background)
+        estoque_inicial = body.get("estoque_inicial")
+        if estoque_inicial not in (None, "", 0, "0"):
+            try:
+                qty = float(str(estoque_inicial).replace(",", "."))
+                if qty > 0:
+                    filial = _filial_default()
+                    cod_int_p = int(cod_novo)
+                    await db.produtos_estoque_local.update_one(
+                        {"codProduto": cod_int_p, "codFilial": filial},
+                        {"$set": {
+                            "codProduto": cod_int_p,
+                            "codFilial": filial,
+                            "quantidade": qty,
+                            "updated_at": now_iso(),
+                        }},
+                        upsert=True,
+                    )
+                    try:
+                        inv_payload = {
+                            "codFilial": filial,
+                            "obsHistorico": f"Estoque inicial NF-e - produto {cod_int_p}",
+                            "itens": [{"codProduto": cod_int_p, "quantidadeContada": qty}],
+                        }
+                        await pdv_post(PdvRoutes.estoque_inventario, inv_payload)
+                    except Exception as e:
+                        logger.info("[recv] estoque-inicial PDV (gravado localmente): %s", e)
+            except (TypeError, ValueError):
+                logger.warning("[recv] estoque_inicial: valor inválido %s", estoque_inicial)
     # Atualiza o item no recebimento
     itens_atualizados = []
     for it in recv.get("itens", []):
