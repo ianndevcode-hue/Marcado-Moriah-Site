@@ -14,7 +14,14 @@ Site institucional + painel administrativo + cotações multi-fornecedor + confe
 - Preview: https://moriah-cotacao-1.preview.emergentagent.com
 - Produção: https://moriah-cotacao-1.emergent.host
 
-## Iteração mais recente — Bug fixes + UX (29 Jan 2026, iteration_5)
+## Iteração mais recente — Edição com dados reais do PDV + Persistência (Feb 2026, iteration_6)
+
+### Novas features
+- ✅ **Editar produto agora puxa Markup/Custo/Venda atuais do PDV LEGAL** (tabela_preco da filial padrão) — backend `GET /api/admin/pdv/produtos/{cod}` anexa `_preco` completo + `_estoque_atual` (saldo da filial).
+- ✅ **Banner "Estoque atual no PDV: X unidades"** exibido no topo do formulário de edição de produto.
+- ✅ **Persistência de rascunho via localStorage** no EntityForm. Chave `entityform_draft_{entity}_{cod||new}`. Salvo automaticamente (debounce 500ms) a cada digitação. Restaurado ao reabrir o modal com banner amarelo "Rascunho não salvo restaurado" + botão **Descartar** (limpa localStorage e recarrega do PDV). Apagado automaticamente ao salvar com sucesso.
+
+## Iteração anterior — Bug fixes + UX (Jan 2026, iteration_5)
 
 ### Bugs corrigidos
 - ✅ Campos numéricos (preço, custo, markup, qty) **aceitam vírgula E ponto** sem perder texto digitado — novo `NumericField` mantém string local e usa `lastEmittedRef` para evitar atropelar a digitação quando o pai re-emite o mesmo valor.
