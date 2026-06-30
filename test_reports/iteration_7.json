@@ -1,0 +1,42 @@
+{
+  "summary": "Iteração 7 — PRIORITY 1 backend bug fix do _save_tabela_preco VALIDADO via pytest (3/3 PASS): GET → modificar _preco {valor:12.34,markup:50,valorCusto:8} → PUT retorna {ok:true} SEM warnings de tabela_preco/PIS/COFINS → GET subsequente confirma valor=12.34, valorCusto=8, markup=50 persistidos no PDV. Produto 10248000 RESTAURADO ao estado original (valor=0, valorCusto=5.99, markup=42.85). PRIORITY 2 (Data de Vencimento) VALIDADO via Playwright: campo field-_dataValidade (type=date) renderiza no grupo 'Unidade e Estoque'; ao selecionar data +60d, field-diasValidade atualiza para 60 e helper exibe 'vence em 60 dia(s)'; data passada (-3d) exibe 'VENCIDO há 3 dia(s)' em vermelho; data de hoje exibe 'VENCE HOJE'. PRIORITY 1 frontend auto-calc validado com teclado real (keyboard.type): custo=10 + markup=60 → valor=16,00 (auto-calculado corretamente). Login admin OK; lista de produtos OK; modal abre/fecha sem erros; 22/23 testes pytest regressão PASS (1 falha pré-existente em test_recebimento_xml_save_and_cadastrar não relacionada ao iter7).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/admin/recebimento/xml/cadastrar", "issue": "test_recebimento_xml_save_and_cadastrar falha em assert de código de produto (10244938 != 10254741) — falha pré-existente do iter6, NÃO relacionada ao iter7 (preço/data-validade). Possivelmente código de produto mudou entre execuções devido ao XML mock."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "EntityForm (entity-form.tsx) — Auto-calc gate", "issue": "Quando PDV retorna _preco.valor=0 e _preco.valorCusto>0 e _preco.markup>0, ao ABRIR o modal o campo Preço de Venda exibe valor auto-calculado (ex: 5.99×1.4285=8,56) mesmo SEM o usuário tocar em custo/markup. Per fix do iter7, deveria preservar o valor do PDV (0) ao abrir. O gate userTouchedCostMarkupRef.current=false está correto no código, mas o efeito de auto-cálculo aparenta disparar de qualquer forma durante o primeiro render após o GET resolver — possivelmente devido ao React StrictMode disparando efeitos 2x em dev, ou interação com o NumericField. Requisito do test caso aceita 'valor=0 ou auto-calculado', então não é blocker — mas a INTENÇÃO declarada do iter7 ('preserva o preço do PDV ao abrir') não é 100% atendida quando PDV tem valor=0.", "selector": "[data-testid=\"field-_preco.valor\"]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_preco_persist_iter7.py",
+    "/app/test_reports/pytest/iter7_preco_results.xml",
+    "/app/test_reports/pytest/iter7_regression.xml"
+  ],
+  "action_items": [
+    "(LOW) Investigar por que o auto-cálculo do preço de venda dispara ao abrir o modal quando PDV tem _preco.valor=0. O gate userTouchedCostMarkupRef.current=false foi resetado em useEffect mas o efeito de auto-calc ainda recalcula. Verificar se NumericField onChange é disparado em mount/sync ou se React StrictMode dispara o useEffect 2x. Sugestão: comparar c*1+m/100 com o valor atual antes de aplicar setForm; ou checar se o valor original do PDV (mesmo 0) já preenche userEditedValorRef.",
+    "(INFO) Falha pré-existente em test_recebimento_xml_save_and_cadastrar deve ser tratada separadamente do iter7."
+  ],
+  "critical_code_review_comments": [
+    "entity-form.tsx tem 918 linhas — recomenda-se splittar DateField, NumericField, CnpjField, CepField, PhoneField, EntitySelect em arquivos separados (>700 linhas, regra de qualidade).",
+    "O fix de userTouchedCostMarkupRef garante o gate correto, mas auto-calc ainda dispara ao abrir em alguns cenários. Considerar usar useMemo ou comparar contra valor anterior do useRef para evitar disparos espúrios."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_preco_persist_iter7.py (novo arquivo - PRIORITY 1 backend tests, 3 testes)"
+  ],
+  "success_rate": {
+    "backend": "100% nos testes iter7-específicos (3/3); 22/23 (95.6%) na regressão geral (a falha não é regressão do iter7)",
+    "frontend": "PRIORITY 1 backend confirmado via UI: auto-calc com teclado real funciona (custo=10/markup=60→valor=16); PRIORITY 2 100% (data, diasValidade, VENCIDO, VENCE HOJE todos OK). 1 observação MEDIUM sobre comportamento de auto-calc on open."
+  },
+  "test_credentials": "admin@moriahmercado.com / Moriah@2026 (OK). Produto teste: 10248000 (estado original restaurado: valor=0, valorCusto=5.99, markup=42.85, descricaoCupom='ACHOCPO 3 CORACOES CHOCOLATTO LATA')",
+  "seed_data_creation": "Nenhum seed novo. Produto 10248000 modificado e restaurado dentro do mesmo ciclo de teste (pytest fixture session-scoped).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "BACKEND: O fix do _save_tabela_preco (merge com registro existente + defaults Simples Nacional para codAliquota>=24, codCfop='5102', codCsosn='102', cstPisCofins='49') ESTÁ FUNCIONANDO — PUT/GET cycle persiste valor/custo/markup sem warnings. FRONTEND: testIDs novos confirmados: field-_dataValidade (HTML5 date input), field-diasValidade (recalculado automaticamente). DateField helper text contém 'vence em N dia(s)' (verde/cinza), '⚠ VENCIDO há N dia(s)' (vermelho), '⚠ VENCE HOJE' (vermelho). IMPORTANTE: page.fill() do Playwright em RN-Web TextInput NÃO dispara onChange corretamente — use page.keyboard.type() ou page.press_sequentially() para testes precisos de campos numéricos. localStorage NÃO deve ser limpo nos testes (contém o JWT em 'admin_token'); limpar quebra autenticação. Sobre o quirk de auto-calc ao abrir modal: não é blocker (requisito aceita 'valor=0 ou auto-calculado'), mas vale revisitar.",
+  "rca of the issue": "BUG ORIGINAL (preço não salvava no PDV): RCA correto identificado e corrigido pelo main agent. _save_tabela_preco agora faz GET prévio, mescla campos editáveis (valor, valorCusto, markup, codAliquota, codCfop, codCsosn, codCst, cstPisCofins, estoqueMinimo, estoqueMaximo, pausado, pausadoEstoque) por cima do registro existente, e aplica defaults Simples Nacional (codAliquota>=24, codCfop='5102', codCsosn='102', cstPisCofins='49') que evitam o 400 do PDV LEGAL. Validado via pytest: 3 testes (baseline GET, PUT/GET cycle, restauração) — todos PASS. OBSERVAÇÃO MENOR no frontend: o gate userTouchedCostMarkupRef.current funciona corretamente APÓS toque do usuário (validado com teclado real: custo=10 + markup=60 → valor=16), mas ao abrir modal com PDV valor=0 + custo>0 + markup>0, o efeito de auto-calc parece disparar mesmo com ref=false. Não bloqueia o fluxo do usuário, mas a intenção 'preservar preço do PDV ao abrir' fica parcialmente atendida apenas quando PDV.valor>0."
+}

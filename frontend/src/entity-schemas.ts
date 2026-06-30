@@ -61,7 +61,8 @@ export const PRODUTO_SCHEMA: EntitySchema = {
     { group: "Unidade e Estoque", key: "balancaEtiquetadora", label: "Balança c/ etiqueta", type: "bool" },
     { group: "Unidade e Estoque", key: "chamaQuantidade", label: "Pede quantidade no PDV", type: "bool" },
     { group: "Unidade e Estoque", key: "chamaModificadores", label: "Pede modificadores no PDV", type: "bool" },
-    { group: "Unidade e Estoque", key: "diasValidade", label: "Dias de Validade", type: "int" },
+    { group: "Unidade e Estoque", key: "diasValidade", label: "Dias de Validade", type: "int", helper: "Quantidade de dias entre o recebimento e o vencimento. Pode ser preenchido pela data abaixo." },
+    { group: "Unidade e Estoque", key: "_dataValidade", label: "Data de Vencimento (calcula dias automaticamente)", type: "date", helper: "Selecione a data e o campo 'Dias de Validade' é recalculado." },
     // ---- Tributário ----
     { group: "Tributário (Produto)", key: "codigoNCM", label: "NCM", type: "text", placeholder: "10063011" },
     { group: "Tributário (Produto)", key: "codigoCest", label: "CEST", type: "text", placeholder: "1700100" },

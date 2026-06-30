@@ -977,9 +977,18 @@ async def admin_pdv_create(entity: str, payload: dict, _: dict = Depends(require
     # Permite enviar tabela de preço junto ao produto (payload._preco)
     preco_payload = None
     estoque_qty = None  # qtd inicial via inventário
+    data_validade_local = None  # campo só para uso local (não enviado ao PDV)
     if entity == "produtos" and isinstance(payload, dict):
         preco_payload = payload.pop("_preco", None)
         estoque_qty = payload.pop("_estoque_inicial", None)
+        data_validade_local = payload.pop("_dataValidade", None)
+        # Remove campos auxiliares de leitura que vieram do GET
+        payload.pop("_estoque_atual", None)
+        payload.pop("_estoque_saldo", None)
+        payload.pop("_estoque_ajuste", None)
+        payload.pop("nomeGrupo", None)
+        payload.pop("nomeImpressora", None)
+        payload.pop("nomeImpressora2", None)
     try:
         res = await pdv_post(paths[entity], payload)
     except httpx.HTTPStatusError as e:
@@ -1029,6 +1038,14 @@ async def admin_pdv_update(entity: str, cod: str, payload: dict, _: dict = Depen
     if entity == "produtos" and isinstance(payload, dict):
         preco_payload = payload.pop("_preco", None)
         estoque_qty = payload.pop("_estoque_ajuste", None)
+        # Remove campos auxiliares que vieram do GET (não enviar ao PDV)
+        payload.pop("_dataValidade", None)
+        payload.pop("_estoque_atual", None)
+        payload.pop("_estoque_saldo", None)
+        payload.pop("_estoque_inicial", None)
+        payload.pop("nomeGrupo", None)
+        payload.pop("nomeImpressora", None)
+        payload.pop("nomeImpressora2", None)
     try:
         res = await pdv_put(route_map[entity](cod), payload)
     except httpx.HTTPStatusError as e:
@@ -1087,6 +1104,13 @@ async def admin_pdv_delete(entity: str, cod: str, _: dict = Depends(require_admi
 # ===================================================================
 def _filial_default() -> int:
     return int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else 0
+
+
+def _int_safe(v, default=0) -> int:
+    try:
+        return int(float(v)) if v not in (None, "", False) else int(default)
+    except (TypeError, ValueError):
+        return int(default)
 
 
 def _build_preco_payload(cod_produto: int, user_preco: dict | None) -> dict:
@@ -1165,15 +1189,56 @@ async def _find_tabela_preco_entry(cod_produto: int, cod_filial: int) -> dict | 
 async def _save_tabela_preco(cod_produto: int, user_preco: dict | None, prefer_put: bool = False) -> tuple[dict | None, str | None]:
     """Grava (ou atualiza) tabela_preco. Para create-flow tenta POST→PUT; para edit-flow PUT→POST.
     PUT requer o **código da entrada de tabela_preco** (não o código do produto).
+    Estratégia anti-erro de regime tributário: na edição, parte do registro existente como base
+    e só sobrescreve os campos que o usuário tipicamente edita (valor, custo, markup, etc.),
+    preservando configurações fiscais já validadas pelo PDV LEGAL.
     Retorna (resultado, warning_msg).
     """
     if not cod_produto:
         return None, "codProduto ausente"
-    preco_payload = _build_preco_payload(cod_produto, user_preco)
-    filial = preco_payload["codFilial"]
-    # busca entrada existente para descobrir o codigo do registro (necessário para PUT)
+    user_in = dict(user_preco or {})
+    filial = _int_safe(user_in.get("codFilial"), _filial_default())
+    # Busca entrada existente para descobrir o codigo + valores fiscais já aceitos pelo PDV
     entry = await _find_tabela_preco_entry(cod_produto, filial)
     entry_codigo = entry.get("codigo") if entry else None
+
+    if entry and prefer_put:
+        # ---- Modo EDIÇÃO: parte do registro existente e aplica diffs ----
+        # Campos editáveis pelo usuário no formulário (whitelist segura)
+        editable_keys = (
+            "valor", "valorCusto", "markup", "codAliquota",
+            "estoqueMinimo", "estoqueMaximo",
+            "codCfop", "codCsosn", "codCst",
+            "pausado", "pausadoEstoque",
+        )
+        merged = dict(entry)
+        for k in editable_keys:
+            if k in user_in and user_in.get(k) not in (None, ""):
+                merged[k] = user_in[k]
+        # Garante campos obrigatórios
+        merged["codProduto"] = int(cod_produto)
+        merged["codFilial"] = filial
+        # codAliquota não pode ser 0 (PDV rejeita) — default 24 = Não Tributado
+        if not _int_safe(merged.get("codAliquota")):
+            merged["codAliquota"] = _int_safe(user_in.get("codAliquota"), 24)
+        # Defaults seguros para Simples Nacional (regime mais comum em mercados pequenos)
+        # — PDV exige CFOP, CSOSN e PIS/COFINS válido para o regime
+        if not str(merged.get("codCfop") or "").strip():
+            merged["codCfop"] = "5102"  # Venda de mercadoria adquirida ou recebida de terceiros
+        if not str(merged.get("codCsosn") or "").strip():
+            merged["codCsosn"] = "102"  # Tributada sem permissão de crédito (Simples Nacional)
+        # CST PIS/COFINS válido para Simples Nacional: 49 (outras operações de saída)
+        # ou 99 (outras operações). "00" é tributação normal, rejeitado em Simples Nacional.
+        cst_atual = str(merged.get("cstPisCofins") or "").strip()
+        if cst_atual in ("", "00", "01", "02", "03", "04", "05", "06", "07", "08", "09"):
+            merged["cstPisCofins"] = "49"
+        # Remove campos que PDV não aceita no PUT (read-only)
+        for ro in ("codigo", "filial", "nomeFilial"):
+            merged.pop(ro, None)
+        preco_payload = merged
+    else:
+        # ---- Modo CRIAÇÃO (ou sem entry): usa builder com defaults sensatos ----
+        preco_payload = _build_preco_payload(cod_produto, user_in)
 
     async def _do_post() -> tuple[dict | None, Exception | None]:
         try:

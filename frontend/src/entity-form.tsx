@@ -5,7 +5,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
 import { adminApi } from "@/src/admin-api";
 
-export type FieldType = "text" | "textarea" | "number" | "int" | "money" | "bool" | "select" | "entity-select" | "image" | "color" | "cnpj" | "cep" | "phone";
+export type FieldType = "text" | "textarea" | "number" | "int" | "money" | "bool" | "select" | "entity-select" | "image" | "color" | "cnpj" | "cep" | "phone" | "date";
 
 export type Field = {
   key: string;             // dot path e.g. "_preco.valor" ou "descricaoCupom"
@@ -77,8 +77,12 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
   const [err, setErr] = useState<string | null>(null);
   const [draftRestored, setDraftRestored] = useState<boolean>(false);
 
-  // Flag: usuário editou manualmente _preco.valor? Se sim, NÃO sobrescrever via auto-cálculo.
+  // Flags de interação:
+  // - userEditedValorRef: usuário tocou manualmente em _preco.valor (não auto-sobrescrever)
+  // - userTouchedCostMarkupRef: usuário tocou em custo OU markup desde abrir o modal
+  //   (auto-calc só dispara DEPOIS que o usuário alterou um deles; respeita preço do PDV ao abrir)
   const userEditedValorRef = useRef<boolean>(false);
+  const userTouchedCostMarkupRef = useRef<boolean>(false);
   // Para persistir rascunho do formulário no browser
   const draftKey = `entityform_draft_${schema.entity}_${recordCode ?? "new"}`;
   const skipNextDraftSaveRef = useRef<boolean>(false);
@@ -88,6 +92,7 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
     setErr(null);
     setDraftRestored(false);
     userEditedValorRef.current = false; // reset ao abrir
+    userTouchedCostMarkupRef.current = false; // só auto-calc depois de tocar
     if (isEdit && recordCode != null) {
       setLoading(true);
       adminApi
@@ -162,16 +167,35 @@ export function EntityForm({ open, onClose, schema, recordCode, onSaved }: Props
   const updateField = (key: string, val: any) => {
     // Se o usuário tocar no campo _preco.valor manualmente, marca para não auto-sobrescrever.
     if (key === "_preco.valor") userEditedValorRef.current = true;
+    // Se o usuário tocar em custo OU markup, libera o auto-cálculo do preço de venda
+    if (key === "_preco.valorCusto" || key === "_preco.markup") {
+      userTouchedCostMarkupRef.current = true;
+    }
+    // Quando muda dataValidade, recalcula diasValidade (dias entre hoje e a data)
+    if (key === "_dataValidade") {
+      setForm((prev: any) => {
+        const p = setPath(prev, key, val);
+        if (val && /^\d{4}-\d{2}-\d{2}$/.test(String(val))) {
+          const target = new Date(`${val}T00:00:00`);
+          const today = new Date(); today.setHours(0, 0, 0, 0);
+          const days = Math.max(0, Math.round((target.getTime() - today.getTime()) / 86400000));
+          return setPath(p, "diasValidade", days);
+        }
+        return p;
+      });
+      return;
+    }
     setForm((prev: any) => setPath(prev, key, val));
   };
 
   // Auto-cálculo do preço de venda quando valorCusto + markup mudam.
-  // Continua recalculando enquanto o usuário NÃO tocar manualmente em _preco.valor.
+  // Só dispara DEPOIS que o usuário tocar em custo ou markup (evita sobrescrever preço do PDV ao abrir).
   const valorCusto = getPath(form, "_preco.valorCusto");
   const markup = getPath(form, "_preco.markup");
   useEffect(() => {
     if (schema.entity !== "produtos") return;
-    if (userEditedValorRef.current) return; // usuário já editou, não interfere
+    if (!userTouchedCostMarkupRef.current) return; // ainda não tocou em custo/markup
+    if (userEditedValorRef.current) return; // usuário fixou um preço manualmente
     const c = Number(valorCusto);
     const m = Number(markup);
     if (c > 0 && m >= 0) {
@@ -536,6 +560,9 @@ function FieldInput({ field, value, onChange, onAutoFill, isMobile = false }: { 
   if (field.type === "cnpj") {
     return <CnpjField field={field} value={value} onChange={onChange} w={w} />;
   }
+  if (field.type === "date") {
+    return <DateField field={field} value={value} onChange={onChange} w={w} />;
+  }
   if (field.type === "cep") {
     return <CepField field={field} value={value} onChange={onChange} onAutoFill={onAutoFill} w={w} />;
   }
@@ -794,6 +821,48 @@ function CepField({ field, value, onChange, onAutoFill, w }: { field: Field; val
       ) : (
         <Text style={styles.helper}>Digite o CEP para preencher endereço automaticamente</Text>
       )}
+    </View>
+  );
+}
+
+function DateField({ field, value, onChange, w }: { field: Field; value: any; onChange: (v: any) => void; w: any }) {
+  // Mostra a data formatada (DD/MM/YYYY) e o nº de dias até lá. Aceita input nativo HTML5 date.
+  const ymd = typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : "";
+  let daysLeft: number | null = null;
+  if (ymd) {
+    const target = new Date(`${ymd}T00:00:00`);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    daysLeft = Math.round((target.getTime() - today.getTime()) / 86400000);
+  }
+  const ddmmyyyy = ymd ? `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${ymd.slice(0, 4)}` : "";
+  return (
+    <View style={[styles.fieldWrap, { width: w as any }]}>
+      <Text style={styles.label}>{field.label}{field.required ? " *" : ""}</Text>
+      {/* Em Web, TextInput com type=date abre o picker nativo */}
+      <TextInput
+        testID={`field-${field.key}`}
+        value={ymd}
+        onChangeText={onChange}
+        placeholder="AAAA-MM-DD"
+        placeholderTextColor={colors.textHint}
+        style={styles.input}
+        // @ts-ignore: react-native-web aceita type
+        type="date"
+      />
+      {ymd ? (
+        <Text style={[styles.helper, { color: daysLeft !== null && daysLeft < 30 ? colors.savings : colors.textSecondary }]}>
+          {ddmmyyyy}
+          {daysLeft !== null ? (
+            daysLeft < 0
+              ? ` · ⚠ VENCIDO há ${Math.abs(daysLeft)} dia(s)`
+              : daysLeft === 0
+              ? ` · ⚠ VENCE HOJE`
+              : ` · vence em ${daysLeft} dia(s)`
+          ) : null}
+        </Text>
+      ) : field.helper ? (
+        <Text style={styles.helper}>{field.helper}</Text>
+      ) : null}
     </View>
   );
 }
